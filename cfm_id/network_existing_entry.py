@@ -65,10 +65,48 @@ def plan(case,r):
     if family=='NETWORK_FINITE_POLICY' and s['design'] and s['design']['value'] and s['design']['value']['kind']=='two_stage_quota_mixture_binary_v2_7':
         required.append('first_stage_exclusion')
     cs={x['code']:x for x in s['conditions']}
-    bounded=(family=='NETWORK_OBSERVATIONAL_POLICY' and st['outcome_kind']=='binary'
-             and cs.get('full_vector_exchangeability',{}).get('status')=='NOT_ADOPTED')
+    bounded = (
+    family == 'NETWORK_OBSERVATIONAL_POLICY'
+    and st['outcome_kind'] in ('binary', 'continuous', 'count')
+    and cs.get('full_vector_exchangeability', {}).get('status') == 'NOT_ADOPTED'
+)
     if bounded:required=['consistency','fixed_network','finite_means','complete_bounded_model']
     missing={}
+    if bounded and st['outcome_kind'] in ('continuous', 'count'):
+        bounds_claim = s.get('outcome_bounds') or {}
+        bounds_value = bounds_claim.get('value') or {}
+        source_rows = bounds_value.get('ranges') or []
+        researcher_rows = s.get('researcher_supplied_outcome_bounds') or []
+
+        # 研究者补充范围优先使用；否则使用原文明确给出的适用范围。
+        rows = researcher_rows if researcher_rows else source_rows
+
+        if researcher_rows:
+            usable = bool(researcher_rows) and all(
+                row.get('assignment_scope') == 'ALL_ASSIGNMENTS'
+                and row.get('lower') is not None
+                and row.get('upper') is not None
+                and row.get('unit') is not None
+                and row.get('unit').strip()
+                for row in researcher_rows
+            )
+        else:
+            usable = bool(source_rows) and all(
+                row.get('range_basis') == 'DECLARED_SUPPORT'
+                and row.get('assignment_scope') == 'ALL_ASSIGNMENTS'
+                and row.get('lower') is not None
+                and row.get('upper') is not None
+                and row.get('unit') is not None
+                and row.get('unit').strip()
+                for row in source_rows
+            )
+
+        if not usable:
+            missing['outcome_bounds'] = (
+                '请提供目标时期适用于所有相关完整排班的产量范围和单位；'
+                '可全站共用或逐站填写。样本极值不能代替总体适用范围；'
+                '研究者补充的范围须单独确认。'
+            )
     if not st['treatment'] or not st['outcome'] or not st['period'] or not st['fixed_background'] or st['outcome_kind']=='unknown':
         missing['study']='请说明处理含义、结果、评价时期，以及本题固定的处理前背景。'
     if not net['nodes'] or net['complete'] is not True or net['undirected'] is not True:
@@ -132,6 +170,47 @@ def plan(case,r):
     nodes=set(net['nodes'])
     if len(nodes)!=len(net['nodes']) or any(len(edge)!=2 or not set(edge)<=nodes or edge[0]==edge[1] for edge in net['edges']):raise ValueError('INVALID_NETWORK_ROSTER_OR_EDGES')
     if set(t['weights'])!=nodes or any(F(v)<0 for v in t['weights'].values()) or sum(map(F,t['weights'].values()))!=1:raise ValueError('COMPLETE_NORMALIZED_TARGET_WEIGHTS_REQUIRED')
+    if bounded and st['outcome_kind'] in ('continuous', 'count'):
+        weighted_nodes = {n for n, w in t['weights'].items() if F(w) > 0}
+        shared = [row for row in rows if row.get('node') is None]
+        by_node = {}
+
+        for row in rows:
+            node = row.get('node')
+            if node is None:
+                continue
+            if node not in nodes:
+                raise ValueError('OUTCOME_RANGE_UNKNOWN_NODE:' + str(node))
+            if node in by_node:
+                raise ValueError('DUPLICATE_OUTCOME_RANGE:' + node)
+            by_node[node] = row
+
+        if shared:
+            if len(shared) != 1 or len(rows) != 1:
+                raise ValueError('OUTCOME_RANGE_SHARED_AND_NODE_SPECIFIC_MIXED')
+            selected = {node: shared[0] for node in weighted_nodes}
+        else:
+            absent = sorted(weighted_nodes - set(by_node))
+            if absent:
+                e['missing_fields'] = ['outcome_bounds']
+                return workflow.stop(
+                    r, 'NEEDS_INPUT', 'NETWORK_INFORMATION_REQUIRED',
+                    '缺少目标站点的适用产量范围：' + '、'.join(absent),
+                    ['请补充这些站点的范围；若研究者自行补充，须单独确认。']
+                )
+            selected = {node: by_node[node] for node in weighted_nodes}
+
+        units = {row['unit'].strip() for row in selected.values()}
+        if '' in units or len(units) != 1:
+            raise ValueError('OBSERVATIONAL_OUTCOME_UNIT_MISMATCH')
+
+        for node, row in selected.items():
+            try:
+                lower, upper = F(row['lower']), F(row['upper'])
+            except (ValueError, ZeroDivisionError):
+                raise ValueError('INVALID_OUTCOME_RANGE:' + node)
+            if lower > upper:
+                raise ValueError('OBSERVATIONAL_OUTCOME_RANGE_REVERSED:' + node)
     def assignment(z):
         if set(z)!=nodes or any(type(a) is not int or a not in (0,1) for a in z.values()):raise ValueError('COMPLETE_BINARY_POLICY_REQUIRED')
     sides=[t['components']]+([t['reference_components']] if t['quantity']=='DIFFERENCE' else [])

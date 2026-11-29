@@ -8,6 +8,34 @@ from .joint_reading import Strict,Claim,Network,Exposure,Design,Condition,Materi
 from .information_semantics import GUIDANCE as INFORMATION_SCOPE_GUIDANCE
 from . import information_scope_audit
 
+class OutcomeRange(Strict):
+    node: str | None = Field(
+        description='具体站点名称；null表示全站共用同一个范围。'
+    )
+    lower: str | None = Field(description='范围下限；未知时为null。')
+    upper: str | None = Field(description='范围上限；未知时为null。')
+    unit: str | None = Field(description='范围单位，如“标准件/班”。')
+    range_basis: Literal[
+        'DECLARED_SUPPORT', 'SAMPLE_EXTREMA', 'UNKNOWN'
+    ] = Field(description='区分总体适用范围与样本观测最大/最小值。')
+    assignment_scope: Literal[
+        'ALL_ASSIGNMENTS', 'OBSERVED_ASSIGNMENTS_ONLY', 'UNKNOWN'
+    ] = Field(description='该范围适用于哪些完整排班。')
+
+
+class OutcomeBounds(Strict):
+    ranges: list[OutcomeRange]
+
+class ResearcherOutcomeRange(Strict):
+    node: str | None = Field(
+        description='具体站点；null表示全站共用此范围。'
+    )
+    lower: str
+    upper: str
+    unit: str
+    assignment_scope: Literal['ALL_ASSIGNMENTS'] = Field(
+        description='研究者确认此范围适用于所有相关完整排班。'
+    )
 
 class Study(Strict):
     treatment: str
@@ -68,6 +96,8 @@ class Information(Strict):
 class Reading(Strict):
     family: Claim[Literal['NETWORK_FINITE_POLICY','NETWORK_OBSERVATIONAL_POLICY','OTHER','UNKNOWN']]
     study: Claim[Study]
+    outcome_bounds: Claim[OutcomeBounds | None] | None = None
+    researcher_supplied_outcome_bounds: list[ResearcherOutcomeRange] = Field(default_factory=list)
     network: Claim[Network]
     design: Claim[Design | None] | None
     exposure: Claim[Exposure] | None
