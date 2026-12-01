@@ -8,10 +8,47 @@ from .joint_reading import Strict,Claim,Network,Exposure,Design,Condition,Materi
 from .information_semantics import GUIDANCE as INFORMATION_SCOPE_GUIDANCE
 from . import information_scope_audit
 
+class OutcomeRange(Strict):
+    node: str | None = Field(
+        description='具体站点名称；null表示全站共用同一个范围。'
+    )
+    lower: str | None = Field(description='范围下限；未知时为null。')
+    upper: str | None = Field(description='范围上限；未知时为null。')
+    unit: str | None = Field(description='范围单位，如“标准件/班”。')
+    period: str | None = Field(default=None, description='范围适用的时期。原文明确涵盖目标时期时使用study.period，否则保留原时期或null。')
+    range_basis: Literal[
+        'DECLARED_SUPPORT', 'SAMPLE_EXTREMA', 'UNKNOWN'
+    ] = Field(description='区分总体适用范围与样本观测最大/最小值。')
+    assignment_scope: Literal[
+        'ALL_ASSIGNMENTS', 'OBSERVED_ASSIGNMENTS_ONLY', 'UNKNOWN'
+    ] = Field(description='该范围适用于哪些完整排班。')
+
+
+class OutcomeBounds(Strict):
+    ranges: list[OutcomeRange]
+
+class UnitConversion(Strict):
+    from_unit: str
+    to_unit: str
+    factor: str = Field(description='原文明示的正有理数，一单位from_unit等于多少to_unit。')
+
+class ResearcherOutcomeRange(Strict):
+    node: str | None = Field(
+        description='具体站点；null表示全站共用此范围。'
+    )
+    lower: str
+    upper: str
+    unit: str
+    period: str | None = None
+    reply_source_id: str | None = Field(default=None, description='研究者在原问或后续回复中明确补充此范围的实际来源编号，可引用具体行。')
+    assignment_scope: Literal['ALL_ASSIGNMENTS'] = Field(
+        description='研究者确认此范围适用于所有相关完整排班。'
+    )
 
 class Study(Strict):
     treatment: str
     outcome: str = Field(description='原文中的结果含义、单位、编码及已给出的好坏方向；不因方向更有利就倒置目标两端。')
+    outcome_unit: str | None = Field(default=None, description='目标结果的计量单位，沿用原文。明确二元指标可写0/1，未知留null。')
     outcome_kind: Literal['binary','continuous','count','unknown'] = Field(description=
         'binary为明确0/1结果，count为次数。continuous沿用原生合同名称，表示按原数值尺度处理的实值结果，'
         '也可包含数值评分；不声明概率分布有密度或无离散取值。结果含义、单位和已知编码必须在outcome保留，'
@@ -68,6 +105,9 @@ class Information(Strict):
 class Reading(Strict):
     family: Claim[Literal['NETWORK_FINITE_POLICY','NETWORK_OBSERVATIONAL_POLICY','OTHER','UNKNOWN']]
     study: Claim[Study]
+    outcome_bounds: Claim[OutcomeBounds | None] | None = None
+    outcome_unit_conversions: list[Claim[UnitConversion]] = Field(default_factory=list)
+    researcher_supplied_outcome_bounds: list[ResearcherOutcomeRange] = Field(default_factory=list)
     network: Claim[Network]
     design: Claim[Design | None] | None
     exposure: Claim[Exposure] | None
@@ -95,6 +135,12 @@ def request(case,feedback=None):
 
 def inspect(case,raw):
     s=Reading.model_validate(raw).model_dump(mode='json')
+    # Omitted fields are part of the identity of already signed readings.
+    for key in ('outcome_bounds','outcome_unit_conversions','researcher_supplied_outcome_bounds'):
+        if key not in raw:
+            s.pop(key, None)
+    if 'outcome_unit' not in raw['study']['value']:
+        s['study']['value'].pop('outcome_unit', None)
     if 'mean_sufficiency_scope' not in raw:s.pop('mean_sufficiency_scope',None)
     if 'signature_cells' not in raw['information']['value']:s['information']['value'].pop('signature_cells',None)
     if 'reference_components' not in raw['target']['value']:s['target']['value'].pop('reference_components',None)
@@ -115,6 +161,11 @@ def inspect(case,raw):
 
 def fields(s):
     out={k:v for k,v in s.items() if isinstance(v,dict)}
+    for index, conversion in enumerate(s.get('outcome_unit_conversions', [])):
+        out[f'outcome_unit_conversions.{index}'] = conversion
+    for index, row in enumerate(s.get('researcher_supplied_outcome_bounds', [])):
+        out[f'researcher_supplied_outcome_bounds.{index}'] = dict(
+            value=row, check='从原问或研究者回复核对站点、时期、单位、上下限和排班适用范围。')
     if any(c['code']=='mean_sufficiency' and c['status']=='ADOPTED' for c in s['conditions']):
         out.setdefault('mean_sufficiency_scope',dict(value=None,evidence=[],check='核对假设适用的对象和完整安排范围，不能按目标扩大。'))
     if s['family']['value']=='NETWORK_FINITE_POLICY':out.setdefault('design',dict(value=None,evidence=[]))

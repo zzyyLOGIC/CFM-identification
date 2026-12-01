@@ -16,6 +16,7 @@ NAMES={'consistency':'实际结果对应实际完整安排','fixed_network':'使
     'full_vector_exchangeability':'在固定背景下，整个使用名单与潜在结果可比较',
     'mean_sufficiency':'所有完整安排的平均结果由本人和同伴状态决定',
     'first_stage_exclusion':'第一阶段方案不直接影响结果',
+    'selection_on_potential_outcomes_allowed':'允许实际排班与站点在目标时期的潜在产量有关',
     'complete_bounded_model':'除所列信息、结果范围和条件外，本次没有其他限制'}
 NATIVE={'consistency':'consistency','fixed_network':'fixed_pretreatment_network',
     'finite_means':'finite_conditional_first_moments','randomization':'full_vector_randomization',
@@ -65,9 +66,23 @@ def plan(case,r):
     if family=='NETWORK_FINITE_POLICY' and s['design'] and s['design']['value'] and s['design']['value']['kind']=='two_stage_quota_mixture_binary_v2_7':
         required.append('first_stage_exclusion')
     cs={x['code']:x for x in s['conditions']}
-    bounded=(family=='NETWORK_OBSERVATIONAL_POLICY' and st['outcome_kind']=='binary'
-             and cs.get('full_vector_exchangeability',{}).get('status')=='NOT_ADOPTED')
-    if bounded:required=['consistency','fixed_network','finite_means','complete_bounded_model']
+    bounded = (family == 'NETWORK_OBSERVATIONAL_POLICY'
+               and st['outcome_kind'] in ('binary','continuous','count')
+               and cs.get('full_vector_exchangeability', {}).get('status') == 'NOT_ADOPTED')
+    ranges = (s.get('outcome_bounds') or {}).get('value') or {}
+    declared = any(row['range_basis'] != 'SAMPLE_EXTREMA' for row in ranges.get('ranges', []))
+    if not bounded and (declared or s.get('researcher_supplied_outcome_bounds')):
+        return workflow.stop(r,'UNSUPPORTED','OUTCOME_RESTRICTIONS_NOT_PROJECTED',
+                             '该政策方法还不能核验声明的结果范围，已保留原目标与限制。')
+    if bounded:
+        required = ['consistency','fixed_network','finite_means','complete_bounded_model']
+        if st['outcome_kind'] != 'binary':
+            if t['quantity'] == 'DIFFERENCE' or len(t['components']) > 1:
+                return workflow.stop(r,'UNSUPPORTED','BOUNDED_FIXED_POLICY_REQUIRED',
+                                     '本产量界限路线适用于一张固定的完整排班表；已保留所问的政策。')
+            required.append('selection_on_potential_outcomes_allowed')
+        elif 'selection_on_potential_outcomes_allowed' in cs:
+            required.append('selection_on_potential_outcomes_allowed')
     missing={}
     if not st['treatment'] or not st['outcome'] or not st['period'] or not st['fixed_background'] or st['outcome_kind']=='unknown':
         missing['study']='请说明处理含义、结果、评价时期，以及本题固定的处理前背景。'
@@ -94,8 +109,11 @@ def plan(case,r):
     if not experimental and not info['assignment_masses']:
         missing['information']='请提供完整使用名单的实际总体概率及对应条件均值的覆盖说明；边际使用比例不能代替联合分配律。'
     for code in required:
+        if code=='selection_on_potential_outcomes_allowed' and code not in cs:
+            missing['conditions']='本研究是否允许实际排班与站点在目标时期原本能达到的产量有关？'
+            continue
         if code=='complete_bounded_model' and code not in cs:
-            missing['conditions']='除已列的资料、二元结果定义和采用条件外，本题还有其他限制吗？不确定也可以注明。'
+            missing['conditions']='除已列资料、结果范围和采用条件外，本题还有其他限制吗？'
             continue
         if code not in cs:raise ValueError('REQUIRED_CONDITION_READING_OMITTED:'+code)
         if cs[code]['status'] in ('NOT_ADOPTED','CONTRADICTED'):

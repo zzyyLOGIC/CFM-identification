@@ -1,0 +1,54 @@
+[
+  {
+    "id": "m_1",
+    "kind": "full_assignment_outcome_mean",
+    "description": "A在完整名单(1,1)下的观测条件总体均值",
+    "lower": "0",
+    "upper": "100",
+    "source_ids": [
+      "s",
+      "capacity"
+    ],
+    "unit": "A",
+    "assignment": [
+      1,
+      1
+    ],
+    "observed_assignment_probability": "1/4",
+    "study": {
+      "treatment": "助手0/1",
+      "outcome": "每班处理的标准件数量，单位标准件/班",
+      "outcome_unit": "标准件/班",
+      "outcome_kind": "count",
+      "period": "下周",
+      "fixed_background": "同一处理前背景",
+      "regime": "OBSERVATIONAL"
+    }
+  },
+  {
+    "id": "m_2",
+    "kind": "full_assignment_outcome_mean",
+    "description": "B在完整名单(1,1)下的观测条件总体均值",
+    "lower": "0",
+    "upper": "20",
+    "source_ids": [
+      "s",
+      "capacity"
+    ],
+    "unit": "B",
+    "assignment": [
+      1,
+      1
+    ],
+    "observed_assignment_probability": "1/4",
+    "study": {
+      "treatment": "助手0/1",
+      "outcome": "每班处理的标准件数量，单位标准件/班",
+      "outcome_unit": "标准件/班",
+      "outcome_kind": "count",
+      "period": "下周",
+      "fixed_background": "同一处理前背景",
+      "regime": "OBSERVATIONAL"
+    }
+  }
+]

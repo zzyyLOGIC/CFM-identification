@@ -175,8 +175,33 @@ def evaluate(handoff,values):
     if mode=='ESTIMATE_POINT':
         from .network_estimate_handoff import execute_handoff
         return execute_handoff(handoff,values)
-    if mode=='ESTIMATE_SYMBOLIC_BOUNDS':
+    if mode == 'ESTIMATE_SYMBOLIC_BOUNDS':
         from .symbolic_mean_verify import evaluate as bounds
-        op=handoff['operator_spec'];return bounds(op['certificate'],op['problem'],values)
+        op = handoff['operator_spec']
+
+        for query in handoff.get('queries', []):
+            if query.get('kind') != 'full_assignment_outcome_mean':
+                continue
+            if query['id'] not in values:
+                continue
+            if not all(key in query for key in ('unit', 'lower', 'upper')):
+                continue
+
+            submitted = F(str(values[query['id']]))
+            lower = F(query['lower'])
+            upper = F(query['upper'])
+
+            if submitted > upper:
+                raise ValueError(
+                    f"OBSERVATIONAL_MEAN_EXCEEDS_UPPER_BOUND:"
+                    f"{query['unit']}:{query['upper']}"
+                )
+            if submitted < lower:
+                raise ValueError(
+                    f"OBSERVATIONAL_MEAN_BELOW_LOWER_BOUND:"
+                    f"{query['unit']}:{query['lower']}"
+                )
+
+        return bounds(op['certificate'], op['problem'], values)
     if mode=='EXACT_BOUNDS':return deepcopy(handoff['operator_spec'])
     raise ValueError('ESTIMATOR_OPERATOR_ADAPTER_REQUIRED')
