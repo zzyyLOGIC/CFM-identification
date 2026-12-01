@@ -6,7 +6,7 @@ into the mathematical problem and no model result is used as source evidence.
 import json
 from importlib.resources import files
 from typing import Literal,Generic,TypeVar,Annotated
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, StrictInt
 from .population_ate_reading import (
     Strict, SourceAudit as PopulationSourceAudit, AuditFinding as PopulationAuditFinding,
     sources as original_sources,
@@ -110,13 +110,18 @@ class Exposure(Strict):
     core_collaborators: dict[str, list[str]] | None
 
 
+class PolicyMass(Strict):
+    assignment: dict[str, StrictInt]
+    probability: str = Field(description='未来抽取这份完整名单的概率，使用精确分数字符串。不是历史设计概率，也不是评价对象权重。')
+
+
 class NetworkTarget(Strict):
     description: str
     context: str
     period: str
     outcome: str
-    first: dict[str, int]
-    second: dict[str, int] | None
+    first: dict[str, StrictInt] | list[PolicyMass]
+    second: dict[str, StrictInt] | list[PolicyMass] | None
     weights: dict[str, str]
 
 
@@ -212,7 +217,7 @@ class Reading(Strict):
 RULES = '''只恢复原材料，不回答数学问题，不生成审批或证明。返回所附schema的完整JSON。
 family=DAG_JOINT：一个问题要求设置一个或多个变量后的干预分布。单变量问题treatments保留单元素，joint=false；不要人为增加第二个处理。多个变量共同设定时joint=true，先后发生的变量也可在同一个do集合里；分别问两个干预不是联合干预。只问联合分布时保留结果变量集合。intervention_values只记录明确指定取值；求一般公式时为{}。不得把业务对象当图变量。
 query_kind区分干预分布（某个事件的概率也属于分布）、给定其他变量的条件干预分布、均值和差值；conditioned_on只放目标另行要求给定的变量，普通研究背景不自动变成条件变量。不能把条件目标藏进context，不能把两个方案之差改成一份干预分布。
-family=NETWORK_JOINT_MEANS：网络固定政策均值或两个固定政策均值之差，包含跨均值的等式或线性不等式。变量级DAG不是对象关系网。其他问题family=OTHER，不相关块填null。
+family=NETWORK_JOINT_MEANS：网络固定政策或有限随机政策的均值，以及两个政策的均值之差，可包含跨均值的等式或线性不等式。first/second各为完整名单，或由assignment完整名单及probability精确分数组成的列表；方向为first减second，second=null只求first。历史design、未来名单概率和评价weights分别读取。两端共用同一对象权重、时期、结果和背景，范围冲突必须在审核指出，不能自行对齐。变量级DAG不是对象关系网。其他问题family=OTHER，不相关块填null。
 每个Claim与每条条件/约束都附逐字原文evidence，source_id严格使用source_catalog的键。不能引用模型原答。缺事实留UNKNOWN/null/空项，不补常用假设。数学式中的数字用精确分数字符串。
 DAG条件恰好记录graph_complete（直接关系及未观测共同原因完整）、recursive_scm（无环结构模型/独立外生噪声及所列潜在共同原因）、perfect_intervention（同时设定指定变量，其余机制不变）、strict_positivity（所有观测变量联合取值的总体概率严格为正）。没说用UNKNOWN。显式未观测共同原因记bidirected；不能从相关猜因果；有限样本不升级为总体联合律。有限记录保留kind=FINITE_SAMPLE、sample_size，并按原文填写jointly_observed：全部变量在同一批记录中共同测量为true；只有独立边际汇总或不同对象的记录为false；未明确为null。没有取得总体概率的精确数字，不等于不能讨论以观测联合分布为参数的符号公式；勿为得到公式伪造总体信息或正性。
 单变量一般ID还要记录no_between_unit_interference：不同研究对象之间没有相互影响，未说明用UNKNOWN；变量因果图本身不能证明这项条件。单变量和多变量都要保留图中的全部观测变量，未观测共同原因用bidirected表示，不可并入已知观测联合分布。用户指定调整集时仍保留为额外要求，不能偷偷交一般ID改用别的公式。

@@ -110,7 +110,11 @@ def select(scope):
     t=scope['target']['value'];a=scope['assignment']['value']
     if t=='LOCAL_CONTRAST' and a=='SELF_SELECTED':return 'NETWORK_OBSERVATIONAL_EFFECTS'
     if t in ('FIXED_POLICY_LEVEL','FIXED_POLICY_CONTRAST','FINITE_POLICY_MIXTURE_MEAN','FINITE_POLICY_MIXTURE_CONTRAST') and a=='SELF_SELECTED':return 'NETWORK_OBSERVATIONAL_POLICY'
-    if t in ('FINITE_POLICY_MIXTURE_MEAN','FINITE_POLICY_MIXTURE_CONTRAST') and a=='RANDOMIZED':return 'NETWORK_FINITE_POLICY'
+    if t in ('FINITE_POLICY_MIXTURE_MEAN','FINITE_POLICY_MIXTURE_CONTRAST') and a=='RANDOMIZED':
+        info=(scope.get('policy_information') or {}).get('value')
+        if scope['mean_constraints']['value']=='DECLARED' or info=='BOUNDED_MEAN_MODEL':
+            return 'NETWORK_JOINT_MEANS'
+        return 'NETWORK_FINITE_POLICY'
     # A bounded finite model need not have additional equalities or orders.
     # Its supported information, completeness and scientific gates remain in
     # the selected reader and native planner, not in this routing inventory.

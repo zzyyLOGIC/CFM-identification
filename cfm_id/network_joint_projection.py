@@ -15,6 +15,33 @@ from pfn_pipeline._internal.identification.randomized_arm_family import Assignme
 from .finite_mean_joint_contract import VERSION, MODEL, validate
 
 
+def policy_masses(policy, nodes):
+    """Validate a complete fixed assignment or an exact finite target law."""
+    rows = [dict(assignment=policy, probability='1')] if isinstance(policy, dict) else policy
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('NONEMPTY_TARGET_POLICY_REQUIRED')
+    result = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {'assignment', 'probability'}:
+            raise ValueError('TARGET_POLICY_MASS_REQUIRED')
+        assignment = row['assignment']
+        if (not isinstance(assignment, dict) or set(assignment) != set(nodes)
+                or any(type(a) is not int or a not in (0, 1) for a in assignment.values())):
+            raise ValueError('COMPLETE_BINARY_POLICY_REQUIRED')
+        if not isinstance(row['probability'], str):
+            raise ValueError('EXACT_TARGET_PROBABILITY_REQUIRED')
+        try:
+            probability = F(row['probability'])
+        except (ValueError, ZeroDivisionError) as exc:
+            raise ValueError('EXACT_TARGET_PROBABILITY_REQUIRED') from exc
+        if probability < 0:
+            raise ValueError('NONNEGATIVE_TARGET_PROBABILITY_REQUIRED')
+        result.append((assignment, probability))
+    if sum((p for _, p in result), F(0)) != 1:
+        raise ValueError('NORMALIZED_TARGET_PROBABILITIES_REQUIRED')
+    return result
+
+
 def project(reading, source_catalog):
     s=reading; net=s['network']['value']; nodes=net['nodes']
     if not 1<=len(nodes)<=12:raise ValueError('NETWORK_ENUMERATION_LIMIT_12')
@@ -42,11 +69,10 @@ def project(reading, source_catalog):
     coefficients={c:F(0) for c in cells}
     for sign,policy in ((1,target['first']),(-1,target['second'])):
         if policy is None:continue
-        if set(policy)!=set(nodes) or any(type(a) is not int or a not in (0,1) for a in policy.values()):
-            raise ValueError('COMPLETE_BINARY_POLICY_REQUIRED')
-        for n in nodes:
-            c=(n,policy[n],exposure.classify(sum(policy[p] for p in peers[n]),len(peers[n])))
-            coefficients[c]+=sign*F(target['weights'][n])
+        for assignment, probability in policy_masses(policy, nodes):
+            for n in nodes:
+                c=(n,assignment[n],exposure.classify(sum(assignment[p] for p in peers[n]),len(peers[n])))
+                coefficients[c]+=sign*probability*F(target['weights'][n])
     known={}
     for m in s['mean_information']['value']['values']:
         c=(m['node'],m['own'],m['exposure'])
@@ -153,7 +179,16 @@ the analytic neighbor-support engine used for the proposed projection.
         target=reading['network_target']['value'];coeff={v:F(0) for v in ids.values()}
         for sign,policy in ((1,target['first']),(-1,target['second'])):
             if policy is None:continue
-            z=tuple(policy[n] for n in nodes)
-            for n in nodes:coeff[ids[cell(n,z)]]+=sign*F(target['weights'][n])
+            # Recompute directly from the source assignments, without using
+            # the producer's normalized rows or exposure calculation.
+            rows = [dict(assignment=policy, probability='1')] if isinstance(policy, dict) else policy
+            total_probability = F(0)
+            for row in rows:
+                probability = F(row['probability'])
+                if probability < 0:return False
+                total_probability += probability
+                z=tuple(row['assignment'][n] for n in nodes)
+                for n in nodes:coeff[ids[cell(n,z)]]+=sign*probability*F(target['weights'][n])
+            if total_probability != 1:return False
         return coeff=={k:F(v) for k,v in problem['target'].items()}
     except (ValueError,TypeError,KeyError,ArithmeticError):return False
