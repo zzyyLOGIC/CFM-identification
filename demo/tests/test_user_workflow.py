@@ -19,6 +19,22 @@ def automatic_fixture(tmp_path,monkeypatch):
     return engine,run,calls
 
 
+def test_recovery_preserves_possible_duplicate_kind_without_deleting_candidate(tmp_path,monkeypatch):
+    engine,run,_=automatic_fixture(tmp_path,monkeypatch)
+    engine._review(run,fixture_review(run))
+    refs=run.submission['candidate']['study']['source_ids']
+    run.submission['candidate']['additional_restrictions']=[dict(text='这条说明可能已由研究定义表达。',source_ids=refs)]
+    engine._plan(run);original=deepcopy(run.submission)
+    finding=dict(kind='READING_ERROR',field='source:/additional_restrictions/0',
+        source_ids=refs,reason='既需要核对原句也需要核对字段职责',prior_restriction_role='ALREADY_REPRESENTED')
+    preview=recovery.prepare(run,allow_busy=True,audit_findings=[finding])
+    assert preview['available']
+    assert preview['feedback']['issues'][0]['kind']=='POSSIBLE_DUPLICATION'
+    plain=dict(finding);plain.pop('prior_restriction_role')
+    assert recovery.prepare(run,allow_busy=True,audit_findings=[plain])['feedback']['issues'][0]['kind']=='OMITTED_OR_MISREAD'
+    assert run.submission==original and not run.reviews
+
+
 def test_background_reading_stops_for_explicit_science_then_point_replay(tmp_path,monkeypatch):
     engine,run,calls=automatic_fixture(tmp_path,monkeypatch)
     engine._continue_automatically(run)
@@ -113,7 +129,12 @@ def test_real_additional_restriction_does_not_trigger_a_blind_reread(tmp_path,mo
     engine,run=reading_fixture(tmp_path,monkeypatch)
     original=engine.call;facts=[]
     def reply(run,request,stage):
-        if stage.startswith('reading_audit_'):return {'scientific_approval':False,'findings':[]}
+        if stage.startswith('reading_audit_'):
+            body=json.loads(request['user_prompt'])
+            return dict(scientific_approval=False,findings=[dict(kind='EXTRA_CONDITION',field=path,
+                reason='本测试显式复核真实额外条件，不能作为重复说明删除。',question=None,
+                source_ids=list(body['source_catalog'])[:1])
+                for path in body.get('required_finding_fields',[])])
         raw=original(run,request,stage)
         raw['additional_restrictions']=[dict(text='额外要求全部对象的总体均值相等。',
             source_ids=raw['scientific_statements']['consistency']['source_ids'])]
@@ -199,3 +220,61 @@ def test_recovery_cannot_guess_audit_field_or_source_or_rewrite_unknown(tmp_path
     finding={**issue,'reason':'必须保留原文中尚未决定的条件，不能默认批准。'}
     assert not recovery.prepare(run,allow_busy=True,audit_findings=[finding])['available']
     assert run.submission==original and not run.reviews
+
+
+def test_target_reread_preserves_input_invalidates_reviews_and_runs_only_once(tmp_path, monkeypatch):
+    engine, run, _ = automatic_fixture(tmp_path, monkeypatch)
+    original_case = deepcopy(run.case)
+    feedback = {'issues': [{'field': 'queries.q1.comparison_order', 'reason': '方向与原文不符'}]}
+    run.reviews = {'accepted': True}
+    run.plan = {'stale': True}
+    run.result = {'state': 'POINT'}
+    seen = []
+    monkeypatch.setattr(engine, '_read_case', lambda current, **kwargs: seen.append((deepcopy(current.case), kwargs)))
+    assert engine._reread_business(run, feedback)
+    assert seen == [(original_case, {'target_feedback': feedback})]
+    assert run.case == original_case and run.query_review is None
+    assert run.entry is None and run.submission is None and run.plan is None and run.result is None
+    assert not run.reviews and not run.review_sheets and not run.review_templates
+    assert run.artifacts['target_reread_prior']['feedback'] == feedback
+    assert not engine._reread_business(run, feedback) and len(seen) == 1
+
+
+def test_comparator_conflict_retries_actual_fields_once_without_inventing_a_fact_gap(tmp_path,monkeypatch):
+    from demo.backend import intake_stop
+    engine,run,_=automatic_fixture(tmp_path,monkeypatch)
+    diagnostic=dict(code='UNEXPECTED_COMPARATOR',path='queries.q1.semantics.comparator',
+                    detail='A distribution target has a separate comparator.')
+    sheet=dict(items={'q1':dict(missing_coordinates=[],wire_issues=[diagnostic],
+        allowed_dispositions=['PENDING','READING_ERROR'],original_audit_actions=[
+            dict(code='A4_POPULATION_INFORMATION_OPEN',owner='BUSINESS_USER')])})
+    semantics=dict(intervention=dict(value='设为1',basis='EXPLICIT_TEXT',evidence=[]),
+                   comparator=dict(value='设为0',basis='EXPLICIT_TEXT',evidence=[]))
+    inspected=dict(state='READING_RECHECK_REQUIRED',wire_gate={'issues':[diagnostic]},
+        report={'draft':{'queries':[dict(query_id='q1',target={'kind':'INTERVENTIONAL_DISTRIBUTION'},
+            business_goal={'value':'分别设为0和1时的结果分布'},semantics=semantics)]}})
+    monkeypatch.setattr(intake_stop,'prepare',lambda *_:deepcopy(sheet))
+    monkeypatch.setattr(engine,'call',lambda *_:pytest.fail('No need for an LLM to restate a deterministic field conflict'))
+    calls=[];original_case=deepcopy(run.case)
+    monkeypatch.setattr(engine,'_read_case',lambda *args,**kwargs:calls.append(kwargs))
+    assert engine._review_intake_stop(run,inspected)
+    feedback=calls[0]['target_feedback'];row=feedback['queries'][0]
+    assert row['blocking_diagnostics']==[diagnostic]
+    assert row['first_arrangement']==semantics['intervention'] and row['second_arrangement']==semantics['comparator']
+    assert '不另造comparator' in row['target_definition']
+    assert 'A4_POPULATION_INFORMATION_OPEN' not in json.dumps(feedback)
+    assert run.case==original_case and not run.reviews and run.result is None
+    assert engine._review_intake_stop(run,inspected) and len(calls)==1
+    assert run.result['state']=='READING_RECHECK_REQUIRED'
+    assert run.result['reason_code']=='TARGET_FIELD_CONTRACT_CONFLICT_AFTER_REREAD'
+    assert not run.result.get('mathematical_claim') and not run.user_question
+
+
+@pytest.mark.parametrize('item',[
+    dict(missing_coordinates=[{'field':'time_horizon'}],wire_issues=[{'code':'UNEXPECTED_COMPARATOR'}],allowed_dispositions=['READING_ERROR']),
+    dict(missing_coordinates=[],wire_issues=[{'code':'UNEXPECTED_COMPARATOR'}],allowed_dispositions=['READING_ERROR','MATERIAL_GAP']),
+    dict(missing_coordinates=[],wire_issues=[{'code':'CANONICAL_RECHECK_REQUIRED'}],allowed_dispositions=['READING_ERROR']),
+])
+def test_other_intake_stops_still_require_original_source_review(item):
+    from demo.backend import intake_stop
+    assert intake_stop.contract_reread_feedback({'items':{'q1':item}}, {}) is None

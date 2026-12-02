@@ -19,6 +19,23 @@ def focused_answer(field,source,*,matches=False):
         comparison='原文的比较方向与当前候选不一致' if not matches else '原文两端与当前候选相符',
         matches_source=matches,question=None)])
 
+
+def test_focused_error_keeps_ownership_diagnostic_but_cannot_silently_release_it():
+    path='source:/additional_restrictions/0'
+    first=dict(verdict='READING_ERROR',scientific_approval=False,issues=[dict(
+        issue(),field=path,restriction_role='ALREADY_REPRESENTED')],confirmed=[])
+    second=dict(verdict='READING_ERROR',scientific_approval=False,issues=[dict(issue(),field=path)],confirmed=[])
+    combined=audit.reconcile(first,second,{path:{}})
+    assert combined['verdict']=='READING_ERROR'
+    assert combined['issues'][0]['prior_restriction_role']=='ALREADY_REPRESENTED'
+    assert 'prior_restriction_role' not in second['issues'][0]
+    # A genuine clarification stays a clarification, never a duplicate edit.
+    uncertain=dict(second,verdict='NEEDS_CLARIFICATION',issues=[dict(
+        issue('NEEDS_CLARIFICATION','这个条件是否适用于全部对象？'),field=path)])
+    result=audit.reconcile(first,uncertain,{path:{}})
+    assert result['verdict']=='NEEDS_CLARIFICATION'
+    assert 'prior_restriction_role' not in result['issues'][0]
+
 def test_current_contract_derives_status_without_asking_user_to_repair_model():
     assert audit.check(answer(),{}, {},require_current=True)['verdict']=='PASS'
     error=audit.check(answer(issue()),{'f':{}},{'s':{}},require_current=True)
@@ -26,6 +43,63 @@ def test_current_contract_derives_status_without_asking_user_to_repair_model():
     unclear=issue('NEEDS_CLARIFICATION','本次评价全部设计师还是指定的小组？')
     assert audit.check(answer(unclear),{'f':{}},{'s':{}},require_current=True)['verdict']=='NEEDS_CLARIFICATION'
     assert audit.check(answer(unclear,issue()),{'f':{}},{'s':{}},require_current=True)['verdict']=='READING_ERROR'
+
+
+def review_contract_fixture(candidate, raw_fields):
+    from types import SimpleNamespace
+    run=SimpleNamespace(review_kind='source',review_sheets={'source':dict(
+        fields=raw_fields,source_catalog={'s':'完整原文，包含本题总体信息和条件。'})},
+        review_templates={'source':dict(decisions={p:'PENDING' for p in raw_fields})},
+        submission=dict(candidate=candidate),entry=None)
+    request,fields,sources=audit.request(run)
+    return json.loads(request['user_prompt']),fields,sources
+
+
+def test_whole_reading_match_is_not_a_scientific_closure_assertion():
+    body,fields,sources=review_contract_fixture({}, {
+        '':dict(scope='WHOLE_READING_COMPLETENESS_NOT_A_SHARED_CITATION'),
+        '/closure':dict(candidate=dict(value=True,source_ids=['s']))})
+    match=dict(kind='MATCH',field='source:',reason='逐项核对原文，未发现遗漏。',question=None,source_ids=[])
+    jsonschema.validate(answer(match),body['output_schema'])
+    assert audit.check(answer(match),fields,sources,require_current=True)['verdict']=='PASS'
+    # A root error must locate the omitted/misread source. A real closure claim
+    # is still a claim even when the reviewer calls it a whole-reading match.
+    for changed in (dict(match,kind='READING_ERROR'),dict(match,field='source:/closure')):
+        with pytest.raises(jsonschema.ValidationError):jsonschema.validate(answer(changed),body['output_schema'])
+        with pytest.raises(audit.AuditContractError) as exc:audit.check(answer(changed),fields,sources,require_current=True)
+        assert exc.value.details['field']==changed['field']
+
+
+def test_residuals_require_explicit_judgment_without_automatic_deduplication():
+    candidate=dict(closure=dict(value=True,source_ids=['s']),
+        additional_restrictions=[dict(text='同句也包含另一项实际限制。',source_ids=['s'])])
+    before=deepcopy(candidate)
+    body,fields,sources=review_contract_fixture(candidate,{
+        '/closure':dict(candidate=candidate['closure']),
+        '/additional_restrictions/0':dict(candidate=candidate['additional_restrictions'][0])})
+    path='source:/additional_restrictions/0';schema=body['output_schema']
+    assert fields[path]['ownership_check']['related_typed_fields']==['/closure']
+    with pytest.raises(jsonschema.ValidationError):jsonschema.validate(answer(),schema)
+    with pytest.raises(audit.AuditContractError) as exc:audit.check(answer(),fields,sources,require_current=True)
+    assert exc.value.details['fields']==[path]
+    match=dict(kind='EXTRA_CONDITION',field=path,reason='另有真实限制，共用出处不等于重复。',question=None,source_ids=['source:s'])
+    for kind,expected in [('EXTRA_CONDITION','PASS'),('ALREADY_REPRESENTED','READING_ERROR'),('NOT_A_CONDITION','READING_ERROR')]:
+        response=answer(dict(match,kind=kind));jsonschema.validate(response,schema)
+        assert audit.check(response,fields,sources,require_current=True)['verdict']==expected
+    with pytest.raises(ValueError):audit.check(answer(dict(match,kind='MATCH')),fields,sources,require_current=True)
+    with pytest.raises(ValueError):audit.check(answer(match,match),fields,sources,require_current=True)
+    first=audit.check(answer(dict(match,kind='ALREADY_REPRESENTED')),fields,sources,require_current=True)
+    request=dict(system_prompt=audit.SYSTEM,user_prompt=json.dumps(body))
+    focused,disputed=audit.focused_request(request,fields,first)
+    focused_body=json.loads(focused['user_prompt'])
+    assert 'required_finding_fields' not in focused_body
+    assert 'ALREADY_REPRESENTED' not in focused_body['fields'][path]['ownership_check']['rule']
+    for matches in (False,True):
+        response=focused_answer(path,'source:s',matches=matches)
+        jsonschema.validate(response,focused_body['output_schema'])
+        result=audit.check_focused(response,disputed,sources)
+        assert result['verdict']==('PASS' if matches else 'READING_ERROR')
+    assert candidate==before  # The checked scientific adapter still owns admission.
 
 @pytest.mark.parametrize('bad',[
     issue(question='请确认系统是否读对'),issue('NEEDS_CLARIFICATION'),
@@ -127,6 +201,16 @@ def test_query_worksheet_does_not_overwrite_current_skill_semantics(tmp_path,mon
         assert definition['meaning']==skill.REVIEW_RULES[name].meaning
         assert definition['excludes']==skill.REVIEW_RULES[name].excludes
 
+
+def test_assignment_auditor_receives_the_complete_reader_enum(tmp_path,monkeypatch):
+    from cfm_id_llm.schemas import AssignmentFamily
+    engine,run,_=automatic_fixture(tmp_path,monkeypatch);before=deepcopy(run.intake)
+    _,fields,_=audit.request(run)
+    field=fields['query:common.assignment_family']
+    assert field['allowed_values']==[item.value for item in AssignmentFamily]
+    assert 'STRATIFIED_FIXED_QUOTAS' in field['allowed_values']
+    assert run.intake==before and not run.reviews and run.result is None
+
 def test_published_schema_and_checker_agree_on_question_roles(tmp_path,monkeypatch):
     engine,run,_=automatic_fixture(tmp_path,monkeypatch)
     request,fields,sources=audit.request(run);schema=json.loads(request['user_prompt'])['output_schema']
@@ -189,6 +273,10 @@ def test_fact_schema_retry_keeps_both_answers_and_still_requires_review(tmp_path
     def reply(r,e,stage):
         requests.append(deepcopy(e))
         raw=bad if len(requests)==1 else good
+        if stage=='facts_field_patch':
+            body=json.loads(e['request']['user'])
+            return dict(binding_sha256=body['output_schema']['properties']['binding_sha256']['const'],
+                fields={name:deepcopy(raw[name]) for name in body['fields_to_reread']})
         engine.save(r,'facts_candidate',raw)
         return deepcopy(raw)
     monkeypatch.setattr(engine,'call',reply)
@@ -202,6 +290,52 @@ def test_fact_schema_retry_keeps_both_answers_and_still_requires_review(tmp_path
     with pytest.raises(ValueError,match='FACT_READING_FORMAT_INVALID_AFTER_RETRY'):
         engine._read_facts(run,run.entry)
 
+def test_balance_axes_get_one_located_retry_without_silent_repair(tmp_path,monkeypatch):
+    from cfm_id_llm.network_design_reading import component_diagnostics, ComponentStructureError
+    from cfm_id_llm.fact_wire_models import model_for
+    from cfm_id_llm.wire_type_diagnostics import diagnose
+    engine,run,_=automatic_fixture(tmp_path,monkeypatch)
+    engine._review(run,fixture_review(run))
+    good=deepcopy(run.submission['candidate']);nodes=good['study']['nodes']
+    good['assignment']=dict(kind='RERANDOMIZED_BALANCED',fixed_count=1,probabilities=None,
+        unit_weights={n:'1' for n in nodes},balance_covariates={'scale':{n:str(i) for i,n in enumerate(nodes)}},
+        balance_tolerance='1',source_ids=good['assignment']['source_ids'])
+    bad=deepcopy(good);bad['assignment']['balance_covariates']={n:{'scale':str(i)} for i,n in enumerate(nodes)}
+    model=model_for(run.entry)
+    assert component_diagnostics(model.model_validate(good))==[]
+    rows=diagnose(run.entry,bad)
+    assert rows[0]['field_path']=='/assignment/balance_covariates'
+    assert rows[0]['error_code']=='BALANCE_COVARIATES_COMPLETE_NODE_SCOPE_REQUIRED'
+    unknown=deepcopy(good);unknown['assignment']['balance_covariates']=None
+    assert component_diagnostics(model.model_validate(unknown))==[]  # missing stays missing
+    before=deepcopy(run.entry);calls=[]
+    def reply(r,e,stage):
+        calls.append(deepcopy(e));raw=bad if len(calls)==1 else good
+        if stage=='facts_field_patch':
+            body=json.loads(e['request']['user'])
+            return dict(binding_sha256=body['output_schema']['properties']['binding_sha256']['const'],
+                fields={name:deepcopy(raw[name]) for name in body['fields_to_reread']})
+        engine.save(r,'facts_candidate',raw);return deepcopy(raw)
+    monkeypatch.setattr(engine,'call',reply)
+    assert engine._read_facts(run,run.entry)==good
+    assert len(calls)==2 and run.artifacts['facts_candidate_before_format_retry']==bad
+    assert run.artifacts['facts_format_validation']['errors']==rows
+    assert run.entry==before and run.result is None and not run.reviews
+    assert run.artifacts['facts_format_retry_validation']['scientific_approval'] is False
+    # A second invalid answer remains blocked, never transposed by the program.
+    run.automatic_fact_format_repairs=0;calls.clear()
+    def always_bad(r,e,stage):
+        calls.append(e)
+        if stage=='facts_field_patch':
+            body=json.loads(e['request']['user'])
+            return dict(binding_sha256=body['output_schema']['properties']['binding_sha256']['const'],
+                fields={name:deepcopy(bad[name]) for name in body['fields_to_reread']})
+        engine.save(r,'facts_candidate',bad);return deepcopy(bad)
+    monkeypatch.setattr(engine,'call',always_bad)
+    with pytest.raises(ComponentStructureError):engine._read_facts(run,run.entry)
+    assert len(calls)==2 and run.result is None
+
+
 def test_unaccepted_coordinate_glossary_is_not_enabled(tmp_path,monkeypatch):
     engine,run,_=automatic_fixture(tmp_path,monkeypatch)
     original=deepcopy(run.intake)
@@ -210,6 +344,8 @@ def test_unaccepted_coordinate_glossary_is_not_enabled(tmp_path,monkeypatch):
     assert run.intake==original  # Review context never rewrites the reading.
 
 def test_one_audit_format_retry_preserves_input_and_is_not_a_semantic_override(tmp_path,monkeypatch):
+    # This unit isolates audit decisions; bounded target rereading is checked separately.
+    monkeypatch.setattr("demo.backend.engine.Engine._reread_business", lambda *args: False)
     engine,run,_=automatic_fixture(tmp_path,monkeypatch)
     original=deepcopy(run.intake);calls=[]
     def reply(run,request,stage):
@@ -226,6 +362,8 @@ def test_one_audit_format_retry_preserves_input_and_is_not_a_semantic_override(t
     assert run.artifacts['reading_audit_1_validation']['valid'] is False
 
 def test_valid_negative_gets_only_one_focused_check_not_a_loop_until_pass(tmp_path,monkeypatch):
+    # This unit isolates audit decisions; bounded target rereading is checked separately.
+    monkeypatch.setattr("demo.backend.engine.Engine._reread_business", lambda *args: False)
     engine,run,_=automatic_fixture(tmp_path,monkeypatch);calls=[]
     def reply(run,request,stage):
         calls.append(stage);body=json.loads(request['user_prompt'])

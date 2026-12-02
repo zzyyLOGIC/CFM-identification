@@ -154,7 +154,7 @@ class NetworkTable:
         return dict(source_id='uploaded_network', kind='OTHER', label='上传的对象名单和关系表', text=text)
 
 
-def load_network(nodes_path, edges_path, declaration):
+def load_network(nodes_path, edges_path, declaration, *, shared_tables=None):
     if not isinstance(declaration, dict) or set(declaration) != {'kind', 'completeness', 'description'}:
         fail('NETWORK_DESCRIPTION_REQUIRED', '请说明关系的含义、记录时期及是否完整。')
     if declaration['kind'] != 'UNDIRECTED':
@@ -165,9 +165,9 @@ def load_network(nodes_path, edges_path, declaration):
     if not isinstance(desc, str) or not 3 <= len(desc.strip()) <= 2000:
         fail('NETWORK_DESCRIPTION_REQUIRED', '请简短说明关系代表什么、来自哪段时间；不清楚的直接注明。')
     nh, nr, nf = _table(nodes_path); eh, er, ef = _table(edges_path)
-    ni = _column(nh, {'node_id', 'id', '对象编号', '门店编号', '节点编号'})
-    si = _column(eh, {'source', 'from', '对象1', '对象一', '起点'})
-    ti = _column(eh, {'target', 'to', '对象2', '对象二', '终点'})
+    ni = _column(nh, {'node_id', 'unit_id', 'id', '对象编号', '门店编号', '节点编号'})
+    si = _column(eh, {'source', 'unit_a', 'from', '对象1', '对象一', '起点'})
+    ti = _column(eh, {'target', 'unit_b', 'to', '对象2', '对象二', '终点'})
     if len(eh) != 2 or si == ti:
         fail('NETWORK_EDGE_ATTRIBUTES_UNSUPPORTED', '关系表目前仅接受两列对象编号；权重、方向、时间或其他属性不能被忽略。请保留原文件并明确研究所用的关系定义。')
     nodes = tuple(_id(row[ni], i) for i, row in nr)
@@ -181,6 +181,12 @@ def load_network(nodes_path, edges_path, declaration):
         key = frozenset((u, v))
         if key in seen: fail('NETWORK_DUPLICATE_EDGE', f'关系表第 {i} 条记录重复，包括反向重复；请确认是否实际代表多次事件。')
         seen.add(key); edges.append((u, v))
+    if shared_tables is not None:
+        from .shared_materials import table_source
+        shared_tables.extend([
+            table_source('shared_roster', '上传名册 · '+nf['name'], nh, (row for _, row in nr)),
+            table_source('shared_edges', '上传关系表 · '+ef['name'], eh, (row for _, row in er)),
+        ])
     return NetworkTable(nodes, tuple(edges), tuple(i for i, _ in nr), tuple(i for i, _ in er),
                         tuple(nf[k] for k in ('name', 'sha256', 'sheet')),
                         tuple(ef[k] for k in ('name', 'sha256', 'sheet')), desc.strip(), declaration['completeness'],

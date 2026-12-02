@@ -1,19 +1,22 @@
-"""Reviewed fixed-W policy -> unchanged finite R3 solver and replay.
+"""Reviewed fixed-W policy -> unchanged observational policy solver and replay.
 
 No observational probability becomes a randomized design or a causal license.
 """
+from .method_compat import canonical_id, native_id
 from copy import deepcopy
 from fractions import Fraction
-import json
 from .business_dispatch import (sha, worksheet, checked_review, DispatchError,
                                 empty_result, PLAN_DECISIONS)
 from .network_policy_dispatch import native_reviews_from_json
 from cfm_id_bridge.scientific_binding import sha as native_sha, canonical_data
 from cfm_id_llm import network_observational_policy_reading as reading
+from . import research_spec_observational_adapters as observed_attributes
+from . import research_spec_policy_adapters as policy_attributes
+from . import observational_methods, native_outcome_execution
 
 FAMILY = 'NETWORK_OBSERVATIONAL_POLICY_FACTS'
-METHOD = 'R3_FULL_ASSIGNMENT'
-SIGNATURE_METHOD = 'R3_MEAN_SIGNATURE'
+METHOD = observational_methods.FULL_POLICY
+SIGNATURE_METHOD = observational_methods.SIGNATURE_POLICY
 METHODS = (METHOD, SIGNATURE_METHOD)
 SIGNATURE_READING_DECISIONS = ('exposure_and_conditional_mean_sufficiency_scope',)
 SIGNATURE_SCIENCE_DECISIONS = ('conditional_mean_sufficiency_all_assignments_and_weighted_nodes',)
@@ -27,13 +30,8 @@ READING_DECISIONS = ('target_policy_population_and_weights', 'network_and_variab
 
 
 def target_coordinates(c):
-    # Both the study's outcome period/context and fixed W belong to the target.
-    context = json.dumps(dict(business_context=c.study.context, fixed_pretreatment_W=c.conditioning.definition),
-                         sort_keys=True, ensure_ascii=False)
-    return dict(kind='FIXED_FULL_ASSIGNMENT_POLICY_MEAN', node_order=c.study.nodes,
-        assignment=[c.target.assignment[n] for n in c.study.nodes],
-        unit_weights=[str(Fraction(1,len(c.target.population))) if n in c.target.population else '0' for n in c.study.nodes],
-        treatment=c.study.treatment, outcome=c.study.outcome, context=context)
+    question=observed_attributes.from_policy_reading(c)
+    return observed_attributes.policy_native_question(question).coordinates()
 
 
 def inspect_methods(entry, raw, *, note_review=None):
@@ -105,7 +103,7 @@ def inspect_methods(entry, raw, *, note_review=None):
         if len(populations)>1:unsupported.append('MULTIPLE_POPULATION_MODELS_NOT_COMBINED')
         method = METHOD
         # Route preparation only: presence in a complete positive-mass table.
-        # Native R3 still proves support after independent scientific review.
+        # The native observational method still proves support after independent scientific review.
         # Historical readings never acquire a signature license implicitly.
         if not missing and not unsupported and hasattr(c, 'mean_sufficiency'):
             source = c.information[populations[0]]
@@ -156,22 +154,22 @@ def inspect_methods(entry, raw, *, note_review=None):
 
 
 def _compile(plan, row, records):
-    from pfn_pipeline.network_inquiry_shadow import declare_network_study, fixed_policy_target_from_context
     from pfn_pipeline.identification_observational_r3 import declare_observational_population_v23
     from pfn_pipeline.identification_business import ObservationalPolicyInquiryV23
     from pfn_pipeline._internal.identification.schemas import Assumption
     from cfm_id_llm.network_observational_signature_reading import ObservationalSignatureReading, VERSION
     model = ObservationalSignatureReading if plan['facts']['version']==VERSION else reading.ObservationalPolicyReading
     c=model.model_validate(plan['facts']);target=plan['proposed_target']
+    question=observed_attributes.policy_native_question(observed_attributes.from_policy_reading(c))
+    question.require_coordinates(target)
+    observational_methods.resolve(row['method'], question.operation)
     review=records['science_review']
     def provenance(ids):return 'Reviewed original source locators: '+','.join(ids)
-    study=declare_network_study(network_id='network_'+sha(dict(nodes=c.study.nodes,edges=sorted(sorted(e) for e in c.study.edges),context=target['context'])),
-        node_order=tuple(c.study.nodes),undirected_edges=tuple(tuple(e) for e in c.study.edges),
-        treatment_variable=c.study.treatment,outcome_variable=c.study.outcome,outcome_kind=c.study.outcome_kind.lower(),
-        context_reference=target['context'],observation_regime='observational',assignment_design=None,
+    study=policy_attributes.native_study(question,network_id='network_'+sha(dict(nodes=c.study.nodes,edges=sorted(sorted(e) for e in c.study.edges),context=target['context'])),
+        edges=c.study.edges,observation_regime='observational',assignment_design=None,
         protocol_provenance=provenance(c.regime.source_ids+c.conditioning.source_ids),
         network_provenance=provenance(c.study.source_ids),graph_timing_claim='DECLARED_PRETREATMENT_FIXED')
-    native_target=fixed_policy_target_from_context(study,tuple(target['assignment']),unit_weights=tuple(target['unit_weights']),authority='TRUSTED_FIXTURE')
+    native_target=policy_attributes.native_target(question,study,side='first',authority='TRUSTED_FIXTURE')
     source=c.information[row['source_index']]
     ids=list(dict.fromkeys(source.source_ids+[s for x in source.assignment_masses for s in x.source_ids]+
                           [s for name in A4_DECLARATIONS for s in getattr(source,name).source_ids]))
@@ -209,23 +207,30 @@ def _execute_plan(plan, *, plan_review=None, native_reviews=None, research_proto
             records[key]=checked_review(records[key],row[field])
             if records[key].authority!=review.authority:raise DispatchError('CHECK_BLOCKED','OBSERVATIONAL_REVIEW_AUTHORITY_MISMATCH')
         if review.authority!='SYNTHETIC_TEST':return dict(out,state='ADAPTER_NOT_CONNECTED',reason_code='OBSERVATIONAL_SYNTHETIC_REVIEW_SCOPE_ONLY')
-        inquiry=_compile(plan,row,records);original=native_sha(inquiry)
+        inquiry=_compile(plan,row,records)
         from pfn_pipeline import identification_business as core
         from pfn_pipeline.identification_observational_r3 import VerifiedObservationalPolicyV23
+        binding=observational_methods.resolve(method,observational_methods.MEAN)
         out['backend_called']=True
-        result=core.identify_network_business_query(inquiry)
-        if native_sha(inquiry)!=original:raise DispatchError('CHECK_BLOCKED','OBSERVATIONAL_NATIVE_INPUT_MUTATED')
+        try:
+            result,original=native_outcome_execution.identify(binding,inquiry,fingerprint=native_sha)
+        except native_outcome_execution.NativeInputMutation:
+            raise DispatchError('CHECK_BLOCKED','OBSERVATIONAL_NATIVE_INPUT_MUTATED')
         out['attempts'].append(dict(method=method,state=result.status,reason_code=result.reason_code))
         if result.status!='POINT':
             return dict(out,state='NEEDS_INPUT' if result.status=='NEEDS_INPUT' else 'UNSUPPORTED',reason_code=result.reason_code,
                 nonidentification_proved=False,partial_fallback_performed=False)
         r=result.result
-        if type(result) is not core.VerifiedBusinessOutcomeV21 or type(r) is not VerifiedObservationalPolicyV23 or result.route!=method:
+        if type(result) is not core.VerifiedBusinessOutcomeV21 or type(r) is not VerifiedObservationalPolicyV23 or result.route!=native_id(method):
             raise DispatchError('CHECK_BLOCKED','OBSERVATIONAL_VERIFIED_FULL_POLICY_REQUIRED')
         actual=native_sha([r.study,r.target,r.source,r.assumptions,r.signature,r.sufficiency])
         expected=native_sha([inquiry.study,inquiry.target,inquiry.source,inquiry.assumptions,inquiry.signature,inquiry.sufficiency])
-        before=native_sha(result)
-        if actual!=expected or core.replay_verified_business_outcome(result) is not True or native_sha(result)!=before or native_sha(inquiry)!=original:
+        if actual!=expected:
+            raise DispatchError('CHECK_BLOCKED','OBSERVATIONAL_RESULT_INPUT_OR_REPLAY_MISMATCH')
+        try:
+            native_outcome_execution.replay_outcome(binding,result,inquiry=inquiry,
+                input_digest=original,fingerprint=native_sha)
+        except native_outcome_execution.NativeReplayMismatch:
             raise DispatchError('CHECK_BLOCKED','OBSERVATIONAL_RESULT_INPUT_OR_REPLAY_MISMATCH')
         claim=dict(kind='POINT',representation='FIXED_POLICY_OBSERVED_FUNCTIONAL',target=deepcopy(plan['proposed_target']),
             target_fingerprint=r.target_fingerprint,expression=r.identified_functional,numeric_value=None)

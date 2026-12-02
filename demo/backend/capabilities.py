@@ -9,21 +9,25 @@ from functools import lru_cache
 
 CONTRACT = 'registered-web-review-1'
 METHODS = {
- 'R1A_RANDOMIZED_ARM':'指定对象与同伴状态下的平均结果',
- 'R1B_FINITE_POLICY':'有限随机政策的平均结果',
- 'R3_P_STANDARDIZED_EFFECTS':'按实际采用规律平均的观察性网络效应',
- 'R3_EXPOSURE_ADJUSTED_EFFECTS':'共同处理前分层调整后的网络效应',
- 'R3_NODEWISE_EXPOSURE_ADJUSTED_EFFECTS':'对象自身及邻居协变量调整后的网络效应',
- 'R1A_COMPOSITION': '网络直接、同伴与局部总效应',
- 'R1B_FULL_ASSIGNMENT': '完整政策均值',
- 'R2_MEAN_SIGNATURE': '均值充分性下的政策均值',
+ 'network.randomized.local_mean':'原分配设计下一个局部暴露状态的平均结果',
+ 'network.randomized.finite_policy_mean':'有限随机政策的平均结果',
+ 'network.observational.observed_law_contrast':'按实际采用规律平均的观察性网络效应',
+ 'network.observational.shared_stratum_contrast':'共同处理前分层调整后的网络效应',
+ 'network.observational.local_covariate_contrast':'对象自身及邻居协变量调整后的网络效应',
+ 'network.randomized.local_contrast': '原分配设计下局部暴露状态的均值对比',
+ 'network.randomized.full_policy_mean': '按有支持的完整名单求政策均值',
+ 'network.randomized.signature_policy_mean': '按同一单位的暴露标签及均值充分性求政策均值',
+ 'BOUNDED_POLICY_MEAN_D2_E4':'同伴人数模型中的政策均值界限',
+ 'BOUNDED_POLICY_CONTRAST_D2_E4':'同伴人数模型中的两政策联合界限',
+ 'BOUNDED_POLICY_MEAN_FINITE':'有限网络模型中的政策均值界限',
+ 'BOUNDED_POLICY_CONTRAST_FINITE':'有限网络模型中的两政策联合界限',
  'BOUNDED_POLICY_MEAN_D2_E1': '有限模型中的政策均值界限',
- 'R1B_ENDPOINT_DIFFERENCE': '完整政策差值',
- 'R2_ENDPOINT_DIFFERENCE': '均值充分性下的政策差值',
+ 'network.randomized.full_policy_contrast': '按两份有支持的完整名单求政策均值差',
+ 'network.randomized.signature_policy_contrast': '按暴露标签及均值充分性求两政策均值差',
  'BOUNDED_POLICY_CONTRAST_D2_E1': '有限模型中的两政策联合界限',
  'MEAN_ORDER_D2_E1': '均值顺序条件下的两政策界限',
- 'R3_FULL_ASSIGNMENT': '固定背景下的观察性政策均值',
- 'R3_MEAN_SIGNATURE': '条件均值充分性下的观察性政策均值',
+ 'network.observational.full_policy_mean': '观察性分配下按固定背景和完整名单求政策均值',
+ 'network.observational.signature_policy_mean': '观察性分配下按固定背景、暴露标签和条件均值充分性求政策均值',
  'DAG_CLASSICAL_BACKDOOR': '经典后门',
  'DAG_ADJUSTMENT': 'DAG 调整',
  'DAG_CLASSICAL_FRONTDOOR': '经典前门',
@@ -45,7 +49,7 @@ SCIENCE = {
  'mean_sufficiency_all_assignments_and_weighted_nodes':'评价对象在所有完整安排下的平均结果，只依赖本人处理和所述同伴状态',
  'conditional_mean_sufficiency_all_assignments_and_weighted_nodes':'固定背景下，评价对象在所有完整安排下的条件平均结果，只依赖本人处理和所述同伴状态',
  'mean_sufficiency_all_assignments_and_all_model_nodes':'全部模型对象、所有完整安排上的均值暴露充分性',
- 'exact_a4_values_and_complete_information_scope':'表中数值是精确总体均值，并且已列尽本模型可用的总体信息',
+ 'exact_a4_values_and_complete_information_scope':'所列信息是总体条件均值，数值或符号形式与材料一致，并且已列尽本模型可用的总体信息',
  'scientific_bounds_kind_scope_units_and_all_nodes':'采用下列科学界限及其结果定义、期间与适用范围',
  'no_additional_coupling_constraints':'除已列条件和界限外，没有额外的跨对象或跨安排约束',
  'only_declared_mean_orders_and_bounds':'除已列基础条件、界限和均值顺序外，没有其他限制',
@@ -69,9 +73,10 @@ def presentation_catalog():
  """Names for existing review requirements, never scientific assertions."""
  from .runtime import PROJECT_ROOT
  terms=json.loads((PROJECT_ROOT/'demo/condition_terms.json').read_text('utf8'))
+ explanations=json.loads((PROJECT_ROOT/'demo/condition_explanations.json').read_text('utf8'))
  from cfm_id.network_contrast_context import SCIENCE_REQUIREMENTS
  descriptions={**SCIENCE,**SCIENCE_REQUIREMENTS,'a4_source':'采用材料中声明的总体信息及其对象、处理和同伴状态覆盖范围'}
- return {key:dict(key=key,term=row[0],label=row[1],category=row[2],text=descriptions.get(key,''))
+ return {key:dict(key=key,term=row[0],label=row[1],category=row[2],text=descriptions.get(key,''),explanation=explanations.get(key))
          for key,row in terms.items()}
 
 def inventory():
@@ -119,7 +124,7 @@ def science_summary(run):
  from cfm_id.capability_registry import plan_binding
  plan=run.plan or {}
  if run.review_kind!='science' or not plan.get('plan_sha256'):return None
- attention=[];conditions=[];condition_items=[];info_brief=[]
+ attention=[];conditions=[];condition_items=[];info_brief=[];notes_resolved=False
  def add_condition(text,key=None,*,term='',label='',category='science'):
   if text in conditions:return
   conditions.append(text)
@@ -182,7 +187,7 @@ def science_summary(run):
    if context:first.append('期间与背景：'+str(context))
    bounds=facts.get('bounded_model')
    if bounds:
-    bound_kind='结果界限' if bounds['bounds_kind']=='OUTCOME' else '均值界限'
+    bound_kind='结果界限' if bounds['bounds_kind']=='ALMOST_SURE_OUTCOME' else '均值界限'
     add_condition(bound_kind+'：'+'；'.join(f"{x['node']} [{x['lower']}, {x['upper']}]" for x in bounds['bounds']),term='Scientific bounds',label=bound_kind)
     add_condition('界限适用于所有完整二元安排；'+bounds['outcome_definition']+'，单位 '+bounds['outcome_unit']+'，期间 '+bounds['outcome_period'],term='Scope',label='界限的对象、期间与安排范围',category='information')
    orders=plan.get('reading_candidate',{}).get('mean_order_model')
@@ -202,12 +207,16 @@ def science_summary(run):
      info.append('所述总体信息覆盖：'+'、'.join(source.get('outcome_nodes',[]))+'；具体条件范围与原材料一致。')
      info_brief.append('总体信息：'+('符号形式，未代入数值' if source.get('availability')=='SYMBOLIC_POPULATION_OPERATOR' else '以材料声明为准'))
    if not info:raise ValueError('WEB_INFORMATION_PRESENTATION_MISSING')
-  for key in ('additional_restrictions','unresolved'):
-   if facts.get(key):raise ValueError('WEB_UNRESOLVED_DECLARATIONS')
+  if facts.get('additional_restrictions'):raise ValueError('WEB_UNRESOLVED_DECLARATIONS')
+  if facts.get('unresolved'):
+   from .note_review import released_for_plan
+   if not released_for_plan(plan):raise ValueError('WEB_UNRESOLVED_DECLARATIONS')
+   notes_resolved=True
   if plan.get('rejected_fields'):raise ValueError('WEB_REJECTED_DECLARATIONS')
  except (ValueError,KeyError,TypeError) as exc:
   attention.append(str(exc));first=['当前条件尚不能形成完整确认摘要。'];info=['请保留当前材料并查看具体停止原因。']
  return dict(contract=CONTRACT,plan_sha256=plan.get('plan_sha256'),review_bindings=bindings(run),
+  reading_notes_resolved=not attention and notes_resolved,
   methods=[r['method'] for r in plan.get('methods',[])],
   cards=[dict(title='要回答什么',lines=first),dict(title='本次需确认的条件',lines=conditions or ['条件尚未明确']),dict(title='依据什么信息',lines=info)],
   condition_items=condition_items,information_brief=list(dict.fromkeys(info_brief)) or info,

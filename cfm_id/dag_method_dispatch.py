@@ -4,12 +4,38 @@ All projections are explicit. Requested roles constrain the method search, not
 the scientific model. No route is allowed to bypass a pending/rejected review.
 """
 from copy import deepcopy
+import re
 from cfm_id_llm.dag_frontdoor_reading import parse
 from . import dag_business as native
+from . import dag_methods
 from .business_dispatch import (sha, worksheet, checked_review, empty_result,
                                 DispatchError, PLAN_DECISIONS)
 
-METHODS = (native.CLASSICAL_ROUTE, native.ADJUSTMENT_ROUTE, native.FRONTDOOR_ROUTE)
+METHODS = dag_methods.METHOD_IDS
+
+
+def _legacy_binary_view(entry, target):
+    """Bind only values explicitly assigned to the selected treatment in the reviewed question."""
+    question=entry['bundle']['question']
+    if entry.get('remaining_query_ids') or not target.treatment or not target.outcome or target.outcome not in question:
+        return None
+    if not re.search(r'(总体|干预|概率)分布',question) or re.search(r'分别比较|相减|多少差|差值',question):
+        return None
+    pattern=(r'[“「"]?'+re.escape(target.treatment)+r'[”」"]?(?:分别)?(?:统一)?(?:设为|置为|设定为)'
+             r'\s*([01])(?:\s*[和与、]\s*([01]))?(?=\s*[，,。；、？?时])')
+    matches=list(re.finditer(pattern,question))
+    if len(matches)!=1 or len(re.findall(r'设为|置为|设定为',question))!=1:
+        return None
+    match=matches[0]
+    if re.match(r'\s*[、，,]\s*\d',question[match.end():]):
+        return None
+    values=[int(v) for v in match.groups() if v is not None]
+    if len(set(values))==len(values):
+        from .source_locations import build_catalog
+        locations=build_catalog({'__question__':question})
+        ids=[sid for sid,row in locations.items() if row['start']<=match.start() and match.end()<=row['end']]
+        if len(ids)==1:
+            return dict(kind='TREATMENT_VALUES',values=values,source_ids=ids)
 
 
 def inspect_methods(entry, candidate):
@@ -33,6 +59,10 @@ def inspect_methods(entry, candidate):
             if projection['query_scope']['kind'] == 'OTHER':
                 return dict(out, state='ADAPTER_NOT_CONNECTED', reason_code='QUERY_SCOPE_OUTSIDE_KERNEL_VIEW')
         c = parse(entry['bundle'], native_candidate)
+        if 'query_scope' not in out:
+            scope=_legacy_binary_view(entry,c.target)
+            if scope:
+                out['query_scope']=scope
         out['reading_candidate'] = deepcopy(candidate)
         choice = c.frontdoor_choice.status
         if choice == 'UNDECIDED':
@@ -41,18 +71,13 @@ def inspect_methods(entry, candidate):
         if choice == 'SPECIFIED' and c.adjustment is not None:
             return dict(out, state='ADAPTER_NOT_CONNECTED', reason_code='COMBINED_FRONTDOOR_AND_ADJUSTMENT_REQUEST')
         # These rules preserve explicit user restrictions; none asserts a theorem.
+        from .method_preparation import dag_roles
         permitted = []
-        for method in METHODS:
-            reason = None
-            if method != native.FRONTDOOR_ROUTE and choice == 'SPECIFIED':
-                reason = 'EXPLICIT_FRONTDOOR_ROLE_MUST_BE_RESPECTED'
-            if method == native.FRONTDOOR_ROUTE:
-                if choice == 'FORBIDDEN': reason = 'FRONTDOOR_USE_FORBIDDEN'
-                elif c.adjustment is not None: reason = 'EXPLICIT_ADJUSTMENT_REQUEST_MUST_BE_RESPECTED'
-            if reason:
-                out['exclusions'].append(dict(method=method, reason_code=reason))
+        for selection in dag_roles(frontdoor_status=choice, specified_adjustment=c.adjustment is not None):
+            if selection.reason_code:
+                out['exclusions'].append(dict(method=selection.method, reason_code=selection.reason_code))
             else:
-                permitted.append(method)
+                permitted.append(selection.method)
         for method in permitted:
             wire = deepcopy(native_candidate)
             projection = 'UNCHANGED_COMMON_READING'
@@ -77,7 +102,10 @@ def inspect_methods(entry, candidate):
             raise DispatchError('ADAPTER_NOT_CONNECTED', 'NO_CONNECTED_METHOD_RESPECTS_REQUEST')
         # Bind the full original candidate as well as projections; changing a
         # role field must invalidate approval even if a common projection is equal.
-        binding = sha(dict(entry=entry, candidate=candidate, methods=out['methods'], exclusions=out['exclusions']))
+        bound=dict(entry=entry, candidate=candidate, methods=out['methods'], exclusions=out['exclusions'])
+        if entry.get('reference_format')!='short_refs' and out.get('query_scope'):
+            bound['query_scope']=out['query_scope']
+        binding = sha(bound)
         return dict(out, state='REVIEW_REQUIRED', plan_sha256=binding,
                     plan_worksheet=worksheet(binding, PLAN_DECISIONS + (
                         ('requested_intervention_values_and_kernel_view',) if 'query_scope' in out else ())))
@@ -199,8 +227,8 @@ def _execute_plan(plan, *, plan_review=None, native_reviews=None, research_proto
                     raise DispatchError('CHECK_BLOCKED', 'METHOD_SUCCESS_WITHOUT_VERIFIED_EVIDENCE')
                 # Native submission already replays. Repeat publication verification
                 # against this exact plan object to reject altered returned claims.
-                problem_type, _, _, adapter_type, _ = native.route_contract(method)
-                adapter = adapter_type(); p = problem_type.model_validate(row['proposed_problem'])
+                binding = dag_methods.resolve(method)
+                adapter = binding.adapter_type(); p = binding.problem_type.model_validate(row['proposed_problem'])
                 cert = deepcopy(result['certificate']); claim = deepcopy(result['mathematical_claim'])
                 cert_hash, problem_hash, claim_hash = sha(cert), sha(p.model_dump()), sha(claim)
                 if adapter.verify_claim(cert, claim) is not True or adapter.replay(p, cert) is not True:

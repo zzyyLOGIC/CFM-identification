@@ -44,13 +44,13 @@ async function buildUploadInput(){
  const docs=Array.from($('#documents').files), nodes=Array.from($('#network-nodes').files), edges=Array.from($('#network-edges').files);
  const d=Array.from($('#dictionary-file').files),t=Array.from($('#table-file').files);
  const all=[...docs,...nodes,...edges,...d,...t];
- if(all.length>10||docs.length+d.length>8)throw Error('最多10份文件，其中普通材料与字段说明合计最多8份。');
+ if(all.length>10)throw Error('本次上传的研究材料、名册、关系表及数据文件合计最多10份。');
  if(all.reduce((n,f)=>n+f.size,0)>20*1024*1024||all.some(f=>f.size>8*1024*1024))throw Error('单文件最多8MB，总计20MB。');
  const files=await Promise.all([...docs.map(f=>upload(f,'document')),...nodes.map(f=>upload(f,'network_nodes')),...edges.map(f=>upload(f,'network_edges')),...t.map(f=>upload(f,'table_data'))]);
  for(const f of d)files.push({...await upload(f,'data_dictionary'),sheet:$('#dictionary-sheet').value||null,header_row:Number($('#dictionary-header').value)});
  let network;
- if(nodes.length||edges.length){
-  if(!nodes.length||!edges.length)throw Error('请同时上传对象表和关系表。');
+ if(nodes.length||edges.length||selected?.network_files&&$('#use-example-network')?.checked){
+  if((nodes.length||edges.length)&&(!nodes.length||!edges.length))throw Error('请同时上传对象表和关系表。');
   network={kind:$('#network-kind').value,completeness:$('#network-completeness').value,description:$('#network-description').value.trim()};
  }
  let table_mapping;
@@ -60,18 +60,21 @@ async function buildUploadInput(){
    treated_value:$('#map-on').value,untreated_value:$('#map-off').value,missing_outcome_values:['',...$('#map-missing').value.split(',').map(x=>x.trim()).filter(Boolean)],
    treatment:$('#map-treatment-text').value,outcome:$('#map-outcome-text').value,context:$('#map-context').value,outcome_kind:$('#map-kind').value,observation_scheme:$('#map-observation').value};
  }
- return {files,...(network?{network}:{}),...(table_mapping?{table_mapping}:{})};
+ // The preview and the consent text describe full rows in every reading mode.
+ // Older API clients can still request metadata only with share_table_rows:false.
+ return {files,share_table_rows:true,...(network?{network}:{}),...(table_mapping?{table_mapping}:{})};
 }
-function inputSelection(){return {example_id:selected?.id||null,...(selected?{source_edits:Array.from(document.querySelectorAll('[data-source]')).filter(e=>e.querySelector('.include-source').checked).map(e=>({source_id:e.dataset.source,text:e.querySelector('.source-edit').value}))}:{})};}
+function inputSelection(){return {use_example_network:!!(selected?.network_files&&$('#use-example-network')?.checked),example_id:selected?.id||null,...(selected?{source_edits:Array.from(document.querySelectorAll('[data-source]')).filter(e=>e.querySelector('.include-source').checked).map(e=>({source_id:e.dataset.source,text:e.querySelector('.source-edit').value}))}:{})};}
 async function checkUploadInput(input){
- const value=await api('/api/input-preview',{question:$('#question').value.trim()||'本地文件读取预览，尚未提出识别请求。',...input,...inputSelection()});
+ const value=await api('/api/input-preview',{reading_mode:$('#reading-mode').value,question:$('#question').value.trim()||'本地文件读取预览，尚未提出识别请求。',...input,...inputSelection()});
  const r=value.receipt, data=value.factual_data, map=value.table_import;
  $('#upload-receipt').innerHTML=`<p><b>${r.ready?'材料已完成本地读取检查':'请先处理以下文件问题'}</b></p>`+
   r.files.map(f=>`<p>${esc(f.name)}：${f.characters} 字符${f.notes.length?'；'+esc(f.notes.join('；')):''}</p>`).join('')+
-  (data?`<p>数值数据：${data.nodes} 个对象，${data.observed} 条结果，${data.features} 项特征。按对象编号对齐；逐条数值留在本地。</p>`:'')+
-  (map?`<p>启用编码 ${esc(map.mapping.treated_value)} → 1；未启用编码 ${esc(map.mapping.untreated_value)} → 0。未选入的列：${esc(map.unused_columns.join('、')||'无')}；其他工作表：${esc(map.other_sheets.join('、')||'无')}。</p>`:'')+
+  (data?`<p>数值数据：${data.nodes} 个对象，${data.observed} 条结果，${data.features} 项特征。${esc(data.note)}</p>`:'')+
+  (value.network?`<p>关系文件：${value.network.nodes} 个对象，${value.network.edges} 对联系。已读取全部文件行。</p>`:'')+
+  (map?`<p>启用编码 ${esc(map.mapping.treated_value)} → 1；未启用编码 ${esc(map.mapping.untreated_value)} → 0。数值映射未采用的列：${esc(map.unused_columns.join('、')||'无')}；其他工作表：${esc(map.other_sheets.join('、')||'无')}。</p>`:'')+
   (r.issues.length?`<ul class="message error">${r.issues.map(s=>`<li>${esc(s)}</li>`).join('')}</ul>`:'')+
-  `<details><summary>查看实际提取的说明文字</summary>${value.sources.map(s=>`<h4>${esc(s.label)}</h4><pre style="white-space:pre-wrap;max-height:320px;overflow:auto">${esc(s.text)}</pre>`).join('')}</details><p class="muted">${esc(r.message)}</p>`;
+  `<details><summary>查看本次识别可读取的完整材料</summary>${value.sources.map(s=>`<h4>${esc(s.label)}</h4><pre style="white-space:pre-wrap;max-height:320px;overflow:auto">${esc(s.text)}</pre>`).join('')}</details><p class="muted">${esc(r.message)}</p>`;
  if(!r.ready)throw Error('部分附件未完整读取，请按读取回执补充文字版、拆分或移除无关部分；尚未调用模型。');
  return value;
 }

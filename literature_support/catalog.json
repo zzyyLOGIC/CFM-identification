@@ -1,6 +1,6 @@
 {
   "schema_version": "literature-support-catalog-1",
-  "updated_on": "2026-10-31",
+  "updated_on": "2026-11-13",
   "scope": "Selected source cards, classification provenance and project-to-literature mappings. Includes new planning sources for IV and ID, which do not declare executable capabilities. Full literature review and theorem audits remain incomplete.",
   "project_wide_literature_review_complete": false,
   "contains_downloaded_articles": false,
@@ -273,7 +273,7 @@
       "doi": "10.1214/16-AOAS1005",
       "urls": {
         "doi": "https://doi.org/10.1214/16-AOAS1005",
-        "author_manuscript": "https://arxiv.org/pdf/1305.6156",
+        "author_manuscript": "https://arxiv.org/pdf/1305.6156v4",
         "author_institution_page": "https://isps.yale.edu/resource/estimating-average-causal-effects-under-general-interference-with-application-to-a-social"
       },
       "read_scope": {
@@ -282,7 +282,8 @@
         "inspected": [
           "Sections 3–4: assignment design, exposure probability and estimand",
           "Conditions 1–2: exposure specification and consistency",
-          "Section 8: misspecified exposures and weighted potential-outcome interpretation"
+          "Section 8: misspecified exposures and weighted potential-outcome interpretation",
+          "任务 7 补核 arXiv:1305.6156v4：§3 的设计、暴露与目标分离；§4 Conditions 1–2；§8 Condition 7、Proposition 8.1 与式 (16)。式 (16) 给出暴露映射错设时，按设计条件概率加权的潜在结果解释。"
         ],
         "not_inspected": [
           "Complete empirical replication",
@@ -361,10 +362,11 @@
         "versioned_manuscript": "https://arxiv.org/abs/2103.06471v2"
       },
       "read_scope": {
-        "level": "abstract_and_metadata",
+        "level": "selected_full_text_sections",
         "read_on": "2026-10-23",
         "inspected": [
-          "Author abstract and manuscript history"
+          "Author abstract and manuscript history",
+          "任务 7 补核 arXiv:2103.06471v2 的 §4.2–4.3，重点为 Definition 1 及其前后的讨论。给定暴露的期望潜在结果按实验设计平均，允许同一暴露类别内的潜在结果不同。"
         ],
         "not_inspected": [
           "Full article and all propositions"
@@ -376,7 +378,7 @@
       ],
       "does_not_support": [
         "Defining E1 does not establish all-assignment mean sufficiency.",
-        "No contribution to the algebraic sharpness proof is claimed from abstract-only reading."
+        "The reviewed sections support a design-averaged exposure target. They do not establish the project's sharp bounds."
       ],
       "project_use": "Explicit distinction between exposure definitions and independent scientific approval of A5."
     },
@@ -468,13 +470,15 @@
       "doi": "10.48550/arXiv.2508.06808",
       "urls": {
         "versioned_manuscript": "https://arxiv.org/abs/2508.06808v2",
-        "html": "https://arxiv.org/html/2508.06808v2"
+        "html": "https://arxiv.org/html/2508.06808v2",
+        "comparison_manuscript": "https://arxiv.org/html/2508.06808v3"
       },
       "read_scope": {
         "level": "selected_full_text_sections",
         "read_on": "2026-10-31",
         "inspected": [
-          "Abstract and table of contents; end of section 3.3; sections 4.1–4.2; section 7 headings"
+          "Abstract and table of contents; end of section 3.3; sections 4.1–4.2; section 7 headings",
+          "任务 7 补核 v2 的 Conditions 1–2 和式 (3.1)–(3.2)：完整向量可忽略性、条件可忽略性，以及固定图下由潜在结果转到观测条件结果的论证。另对照 v3 §4.3 的式 (4.1)–(4.2) 和 Condition 3，分别记录其全安排正支持表述。"
         ],
         "not_inspected": [
           "All proofs, supplements and author software; no full-paper verification claimed."
@@ -489,7 +493,7 @@
         "没有提供本项目 R/D/E 编号、A0–A6 流程或六人分工。",
         "综述中的识别表述不免除具体目标的支持条件；不证明当前软件覆盖。"
       ],
-      "project_use": "恢复旧交接 B01 的概念来源；本次只核对所列部分。"
+      "project_use": "恢复旧交接 B01 的概念来源；本次只核对所列部分。任务 7 以 v2 为主版本，v3 仅作正支持条件对照。R1b 只要求指定目标安排有正支持，并另行检查 A4 总体信息。"
     },
     {
       "id": "halloran_hudgens2016_review",
@@ -546,7 +550,8 @@
         "level": "selected_full_text_sections",
         "read_on": "2026-10-31",
         "inspected": [
-          "Abstract, introduction, section 4.2.1 (stratified interference)"
+          "Abstract, introduction, section 4.2.1 (stratified interference)",
+          "任务 7 补核 §2.1 的组间无干扰设定，以及 §3.1 式 (1) 后的 individual average potential outcome 定义：给定本人处理后，按分配策略对组内其余安排取条件平均。"
         ],
         "not_inspected": [
           "All proofs, supplements and author software; no full-paper verification claimed."
@@ -583,10 +588,12 @@
         "level": "selected_full_text_sections",
         "read_on": "2026-10-31",
         "inspected": [
-          "Author-version section 2 headings; sections 2.4–2.5, Assumption 3 and Theorem 1; final-paper metadata inherited from handoff"
+          "Author-version section 2 headings; sections 2.4–2.5, Assumption 3 and Theorem 1; final-paper metadata inherited from handoff",
+          "任务 7 补核 2018 年作者稿 v4：§2.2 Assumption 2 的邻域潜在结果限制，以及 §2.4–2.5 Assumption 3、Theorem 1 和式 (7) 的局部联合处理无混杂与协变量标准化。"
         ],
         "not_inspected": [
-          "All proofs, supplements and author software; no full-paper verification claimed."
+          "All proofs, supplements and author software; no full-paper verification claimed.",
+          "任务 7 尚未核对 V_g 的精确定义、相关协变量层内的正支持条件及附录证明。"
         ],
         "full_text_verified": false
       },
@@ -816,6 +823,133 @@
         "不为 A0–A6 编号或本项目证书提供外部正确性证明。"
       ],
       "project_use": "为项目 Problem/Information/Assumptions/Result 分离补方法论支撑。"
+    },
+    {
+      "id": "imbens_angrist1994",
+      "title": "Identification and Estimation of Local Average Treatment Effects",
+      "authors": [
+        "Guido Imbens",
+        "Joshua Angrist"
+      ],
+      "year": 1994,
+      "urls": {
+        "source": "https://www.nber.org/papers/t0118"
+      },
+      "read_scope": {
+        "level": "bibliography_and_abstract",
+        "read_on": "2026-11-09",
+        "full_text_verified": false,
+        "inspected": [
+          "Bibliographic entry and abstract; project finite-model derivation documented separately."
+        ],
+        "not_inspected": [
+          "Complete published proof audit; do not claim full-paper verification."
+        ]
+      },
+      "supports": [
+        "Classical IV target and response-type model attribution."
+      ],
+      "does_not_support": [
+        "Automatic scientific approval or independent correctness of project implementation."
+      ],
+      "project_use": "Binary IV finite-model contract; see docs/IV_MATH_ZH.md."
+    },
+    {
+      "id": "balke_pearl1997",
+      "title": "Bounds on Treatment Effects From Studies With Imperfect Compliance",
+      "authors": [
+        "Alexander Balke",
+        "Judea Pearl"
+      ],
+      "year": 1997,
+      "urls": {
+        "source": "https://ftp.cs.ucla.edu/pub/stat_ser/r199-jasa.pdf"
+      },
+      "read_scope": {
+        "level": "bibliography_and_abstract",
+        "read_on": "2026-11-09",
+        "full_text_verified": false,
+        "inspected": [
+          "Bibliographic entry and abstract; project finite-model derivation documented separately."
+        ],
+        "not_inspected": [
+          "Complete published proof audit; do not claim full-paper verification."
+        ]
+      },
+      "supports": [
+        "Classical IV target and response-type model attribution."
+      ],
+      "does_not_support": [
+        "Automatic scientific approval or independent correctness of project implementation."
+      ],
+      "project_use": "Binary IV finite-model contract; see docs/IV_MATH_ZH.md."
+    },
+    {
+      "id": "morgan_rubin2012_rerandomization",
+      "title": "Rerandomization to Improve Covariate Balance in Experiments",
+      "authors": [
+        "Kari Lock Morgan",
+        "Donald B. Rubin"
+      ],
+      "year": 2012,
+      "venue": "Annals of Statistics 40(2):1263–1282",
+      "article_type": "Journal research article",
+      "doi": "10.1214/12-AOS1008",
+      "urls": {
+        "doi": "https://doi.org/10.1214/12-AOS1008"
+      },
+      "read_scope": {
+        "level": "metadata_and_indexed_abstract",
+        "read_on": "2026-11-07",
+        "inspected": [
+          "Task-2 PDF anchor and standard bibliographic metadata; rerandomization / rejective-sampling concept"
+        ],
+        "not_inspected": [
+          "Full article and all proofs; no full-text verification claimed."
+        ],
+        "full_text_verified": false
+      },
+      "supports": [
+        "Rerandomization: conditioning a known assignment law on a pre-treatment covariate-balance event."
+      ],
+      "does_not_support": [
+        "No project theorem is imported verbatim; q_B(A)=q(A)1{B(A)}/P_q(B) and its exact enumeration are an independent project derivation.",
+        "No automatic approval of a business balance rule or its tolerance."
+      ],
+      "project_use": "Conceptual source for feature ② (rerandomization); docs/TASK1_POINT_EXTENSION_MATH_ZH.md gives the independent derivation; implementation in randomized_arm_family/assignment_extensions.py."
+    },
+    {
+      "id": "hajek1964_rejective_sampling",
+      "title": "Asymptotic Theory of Rejective Sampling with Varying Probabilities from a Finite Population",
+      "authors": [
+        "Jaroslav Hájek"
+      ],
+      "year": 1964,
+      "venue": "Annals of Mathematical Statistics 35(4):1491–1523",
+      "article_type": "Journal research article",
+      "doi": "10.1214/aoms/1177700375",
+      "urls": {
+        "doi": "https://doi.org/10.1214/aoms/1177700375"
+      },
+      "read_scope": {
+        "level": "metadata_and_indexed_abstract",
+        "read_on": "2026-11-07",
+        "inspected": [
+          "Task-2 PDF anchor and standard bibliographic metadata; rejective-sampling concept"
+        ],
+        "not_inspected": [
+          "Full article and all asymptotic proofs; no full-text verification claimed."
+        ],
+        "full_text_verified": false
+      },
+      "supports": [
+        "Background on unequal-probability fixed-size rejective sampling; not a general covariate-balance theorem."
+      ],
+      "does_not_support": [
+        "The project uses finite exact enumeration, not the paper's asymptotic theory; no asymptotic guarantee is claimed.",
+        "No automatic approval of a business balance rule."
+      ],
+      "project_use": "Background for the product-weight fixed-quota family; general balance conditioning is derived in the project and motivated by Morgan-Rubin (2012)."
     }
   ],
   "route_maps": [
@@ -876,6 +1010,25 @@
     {
       "route_id": "R3_EXPOSURE_ADJUSTED_EFFECTS",
       "file": "routes/network_r3_exposure.json",
+      "runtime_status_is_not_declared_here": true
+    },
+    {
+      "route_id": "BINARY_IV_LATE_ATE",
+      "file": "routes/binary_iv_late_ate.json",
+      "runtime_status_is_not_declared_here": true
+    },
+    {
+      "route_id": "TASK1_NETWORK_POINT_EXTENSION",
+      "file": "routes/task1_network_point_extension.json",
+      "runtime_status_is_not_declared_here": true
+    },
+    {
+      "id": "bounded_count_mean_box",
+      "file": "routes/bounded_count.json",
+      "runtime_status_is_not_declared_here": true
+    },
+    {
+      "file": "routes/bounded_finite.json",
       "runtime_status_is_not_declared_here": true
     }
   ],

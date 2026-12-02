@@ -22,3 +22,33 @@
 .review-highlights{display:grid;grid-template-columns:1.35fr 1.2fr 1fr;gap:14px;margin:18px 0}.review-highlights article{padding:18px;border:1px solid var(--line);border-radius:10px;background:#f8fbfa}.review-highlights h4{font-size:14px}.review-highlights p{font-size:12px;margin:8px 0;overflow-wrap:anywhere}#review-message:empty{display:none}#confirm-summary{margin:10px 0}@media(max-width:760px){.review-highlights{grid-template-columns:1fr}}
 .review-issues{border:1px solid #e5d7c3;background:#fffcf7;border-radius:10px;padding:18px;margin:16px 0}.review-issues>p{font-size:13px}.issue-item{padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.issue-item p{white-space:pre-wrap;margin:6px 0;font-size:13px}.issue-item blockquote{border-left:3px solid #cad8d2;padding:8px 12px;margin:8px 0;max-height:180px;overflow:auto;font-size:12px;white-space:pre-wrap}#request-recheck{margin:10px 0}
 .example-library{border:1px solid var(--line);border-radius:12px;background:white;padding:0 16px}.example-library>summary{font-size:15px;padding:18px 0}.example-library>summary span{display:block;margin-left:16px}.example-library .aside-heading{padding-top:8px}.example-library .side-note{margin-bottom:20px}.formula-symbols{display:flex;flex-wrap:wrap;gap:12px 28px;margin:12px 0 0}.formula-symbols>div{display:flex;gap:10px;align-items:baseline;font-size:13px}.formula-symbols dt{font-family:Georgia,serif;font-size:17px;font-style:italic;font-weight:700}.formula-symbols dd{margin:0}.formula-symbols small{color:var(--muted);margin-left:7px}.formula-origin{margin:8px 0}.condition-groups{display:grid;grid-template-columns:1fr 1fr;gap:16px}.condition-groups h5{font-size:12px;color:var(--muted);margin:12px 0 8px}.condition-groups ul{padding-left:18px;margin:0}.condition-term{font-weight:650;color:var(--teal);font-size:11px}.condition-definitions{margin-top:12px}.condition-definitions p{margin:4px 0 14px}.confirm-card-head{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}.confirm-card-head h4{margin:0}.confirm-status{align-self:flex-start;font-size:10px;color:var(--muted)}.confirm-status.needs-decision{color:var(--teal);font-weight:700;border-radius:4px;background:#e3f1ea;padding:2px 7px}.condition-chips{list-style:none;padding:0;margin:0;display:flex;gap:5px;flex-wrap:wrap}.condition-chips li{font-size:11px;padding:3px 6px;border-radius:4px;background:#eaf2ef}.confirmation-intent{font-size:12px;color:var(--ink)}#confirmation-scope{font-size:12px}#confirmation-scope h4{margin:12px 0;font-size:13px}#confirmation-scope li{margin-bottom:7px}.review-highlights{grid-template-columns:1.2fr 1fr 1fr}.review-highlights article:has(.needs-decision){border-color:#8bb9a5;background:#f1f8f4}@media(max-width:760px){.condition-groups,.review-highlights{grid-template-columns:1fr}.formula-symbols{gap:10px 18px}}
+
+/* Plain-language identification and condition explanations. */
+.identification-purpose{border-left:3px solid var(--teal);padding:2px 18px;margin:0 0 26px;max-width:1000px}.identification-purpose h2{font-size:17px;margin:0 0 8px}.identification-purpose p{margin:5px 0;font-size:14px;line-height:1.8}.condition-groups li{margin-bottom:8px}.condition-definitions>ul{padding-left:0;list-style:none}.condition-explanation{border-top:1px solid var(--line);padding:14px 0}.condition-explanation p{font-size:13px;line-height:1.8;margin:7px 0}.condition-formal{font-size:12px;color:var(--muted)}.condition-formal summary{font-size:12px}.condition-context{font-size:13px;line-height:1.8}.identification-conclusion{font-size:14px;margin:12px 0 20px}.condition-heading-term{font-weight:400;margin-left:5px;font-size:11px;color:var(--muted)}
+
+.clarification-source{margin:14px 0}.clarification-source blockquote{max-height:180px;overflow:auto;margin:8px 0;padding:10px 14px;border-left:3px solid #b7d2ca;background:#f5f8f7}
+/* Contextual limits and stop reasons stay next to the actual result. */
+.method-scope{padding:12px;border-left:3px solid #b7cfc4;background:#f3f8f5;font-size:12px;line-height:1.8}.stop-next{line-height:1.8}.stop-questions{margin:16px 0;font-size:13px}.retained-restrictions blockquote{white-space:pre-wrap;overflow-wrap:anywhere;border-left:3px solid #d9c8ab;margin:10px 0;padding:8px 12px;background:#fffcf6}
+
+.formula-guide{margin:8px 0}.identification-purpose{margin-bottom:20px}.identification-purpose p{max-width:940px}
+
+/* Keep the original model response distinct from the mathematical check. */
+.answer-comparison{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:22px;align-items:start}
+.answer-comparison>section{min-width:0;border:1px solid var(--line);border-radius:12px;padding:22px;overflow-wrap:anywhere}
+.model-answer{background:#fafbfc}.library-answer{background:#f5faf7}
+.answer-comparison>section>h3{padding-bottom:10px;border-bottom:1px solid var(--line)}
+.answer-comparison pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;overflow:auto}
+.answer-comparison .model-draft pre{max-height:350px}.answer-comparison details{margin-top:12px}
+@media(max-width:900px){.answer-comparison{grid-template-columns:1fr}.answer-comparison>section{padding:16px}}
+.local-target{padding:20px 0;border-bottom:1px solid var(--line)}
+.local-target:last-of-type{border-bottom:0}
+.local-target-conditions{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
+.formula-weight-list{display:flex;flex-wrap:wrap;gap:10px 22px;margin:14px 0;font-size:13px}
+.formula-weight-list span{display:inline-flex;align-items:center;gap:4px}
+.answer-comparison .formula{overflow-x:auto;max-width:100%;padding:20px 12px}
+.answer-comparison .formula math{font-size:1.22em;min-width:max-content}
+@media(max-width:600px){.answer-comparison .formula{padding:16px 8px}.answer-comparison .formula math{font-size:1em}}
+.model-formula-text{white-space:pre-wrap;line-height:2;overflow-wrap:anywhere;margin:12px 0 20px}
+.model-math{display:inline-block;max-width:100%;overflow-x:auto;vertical-align:middle;white-space:normal;padding:3px 1px}
+.model-math math{font-size:1.12em;min-width:max-content}
+.model-math-block{display:block;background:white;border:1px solid var(--line);border-radius:10px;padding:16px 12px;margin:12px 0}

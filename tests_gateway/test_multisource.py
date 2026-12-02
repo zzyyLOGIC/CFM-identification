@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from cfm_id_llm.audit import DraftEvidenceError, fingerprint_business_case
 from cfm_id_llm.document_intake import (
-    AttachmentError, AttachmentRequestV07, IntakeReportV07, create_intake)
+    AttachmentError, AttachmentRequestV07, IntakeReportV07, create_intake, MAX_ATTACHMENTS)
 from cfm_id_llm.formulator import ProblemFormulator, DraftValidationError
 from cfm_id_llm.multisource_intake_cli import _load_manifest
 from cfm_id_llm.multisource_normalization import (
@@ -149,10 +149,10 @@ class MultiDocumentTests(unittest.TestCase):
             self.assertIn('COLUMN_LIMIT_REACHED',intake.attachments[0].warnings)
             self.assertNotIn('field65',intake.case.sources[0].text)
 
-    def test_more_than_eight_attachments_rejected(self):
+    def test_above_shared_attachment_limit_rejected(self):
         with self.assertRaises(AttachmentError):
             create_intake(case_id='c',business_question='测量一组实验对销售影响吗？',
-                          attachments=[AttachmentRequestV07(path=str(FIX/'collaboration_edges.csv'))]*9)
+                          attachments=[AttachmentRequestV07(path=str(FIX/'collaboration_edges.csv'))]*(MAX_ATTACHMENTS + 1))
 
     def test_unsupported_types_rejected(self):
         with tempfile.TemporaryDirectory() as d:
@@ -217,6 +217,25 @@ class MultiDocumentTests(unittest.TestCase):
         proc=subprocess.run(cmd,cwd=ROOT,text=True,capture_output=True,timeout=45)
         self.assertEqual(proc.returncode,0,proc.stderr)
         self.assertIn('3 份附件',proc.stdout)
+
+    def test_cli_preview_with_legacy_stdout_encoding(self):
+        with tempfile.TemporaryDirectory() as d:
+            name = '门店📋.txt'
+            path = Path(d) / name
+            path.write_text('处理前记录了门店的研究条件。', encoding='utf-8')
+            for fmt in ('text', 'json'):
+                with self.subTest(fmt=fmt):
+                    cmd = [sys.executable, '-m', 'cfm_id_llm.multisource_intake_cli',
+                           '--question', '这些门店的处理有什么影响？', '--attachment', str(path),
+                           '--preview', '--format', fmt]
+                    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, encoding='gbk',
+                                          env={**os.environ, 'PYTHONIOENCODING': 'gbk:strict'}, timeout=45)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    if fmt == 'json':
+                        self.assertEqual(json.loads(proc.stdout)['attachments'][0]['display_name'], name)
+                    else:
+                        self.assertIn('1 份附件', proc.stdout)
+                        self.assertIn('门店', proc.stdout)
 
     def test_cli_mock_full_pipeline_and_json_round_trip(self):
         with tempfile.TemporaryDirectory() as d:

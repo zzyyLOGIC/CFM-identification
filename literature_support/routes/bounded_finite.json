@@ -1,0 +1,31 @@
+{
+  "route_ids": [
+    "BOUNDED_POLICY_MEAN_FINITE",
+    "BOUNDED_POLICY_CONTRAST_FINITE"
+  ],
+  "mathematical_contract": "docs/FINITE_MEAN_BOX_MATH_ZH.md",
+  "status": "PROJECT_DERIVATION_WITH_EXTERNAL_CONTEXT",
+  "sources": [
+    {
+      "title": "Aronow and Samii (2017), Estimating average causal effects under general interference",
+      "url": "https://arxiv.org/abs/1305.6156",
+      "role": "Separates assignment design, exposure mapping and estimand; does not establish this entire box model."
+    },
+    {
+      "title": "Manski (2013), Identification of treatment response with social interactions",
+      "url": "https://doi.org/10.1111/j.1368-423X.2012.00368.x",
+      "role": "Identification/partial identification context; precise finite box assumptions and attainment proof are local."
+    }
+  ],
+  "scope": "Known D1-D8 randomization, E1-E5 all-arrangement mean sufficiency, declared numeric or symbolic population means, node bounds, no additional coupling. D1-D6 <=12 nodes; D7/D8 <=8 nodes; synthetic reviewed entry. Numeric and symbolic contracts are separate, not arbitrary mixed inputs. D6 separately requires first-stage exclusion. D2/E1 and D2/E4 protocol versions remain compatible.",
+  "scope_checked_on": "2026-11-24",
+  "scope_check_basis": "cfm_id/bounded_finite_contract.py and docs/FINITE_MEAN_BOX_MATH_ZH.md; implementation-scope correction, not an extension of the cited literature theorem.",
+  "schema_version": "literature-support-route-1",
+  "runtime_coverage_authority": "cfm_id.capability_registry.inventory",
+  "literature_scope": {
+    "source_ids": [
+      "aronow_samii2017_interference",
+      "manski2013_social_interactions"
+    ]
+  }
+}

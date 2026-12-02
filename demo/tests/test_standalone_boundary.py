@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from demo.backend.engine import Engine, Run
-from demo.backend.runtime import PROJECT_ROOT
+from demo.backend.runtime import PROJECT_ROOT, application_root
 
 
 def test_no_full_pipeline_or_test_fixture_dependency():
@@ -20,8 +20,8 @@ def test_no_full_pipeline_or_test_fixture_dependency():
             assert not any(m.split('.')[0] in forbidden for m in modules), (path.name, modules)
 
 
-def test_entrypoint_works_outside_repository_without_torch(tmp_path):
-    entry = PROJECT_ROOT/'demo/serve.py'
+@pytest.mark.parametrize('entry',[PROJECT_ROOT/'demo/serve.py', application_root()/'serve.py'])
+def test_entrypoint_works_outside_repository_without_torch(tmp_path,entry):
     code = '''import importlib.abc, sys, runpy
 class RejectPipeline(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
@@ -37,15 +37,19 @@ runpy.run_path(sys.argv[0], run_name='__main__')
     assert '--port' in result.stdout
 
 
-def test_nine_examples_are_identification_only():
+def test_catalog_preserves_original_examples_and_identification_only_boundary():
     examples = json.loads((PROJECT_ROOT/'demo/examples.json').read_text('utf8'))
-    assert len(examples) == 9 and len({x['id'] for x in examples}) == 9
+    ids = {x['id'] for x in examples}
+    assert len(ids) == len(examples)
+    assert {'n100', 'lit_vaccine', 'lit_school', 'lit_seed_policy',
+            'lit_observational_peers', 'partial_policy', 'partial_mean_order',
+            'dag_backdoor', 'dag_frontdoor'} <= ids
     for item in examples:
         assert item['case']['business_question'] and item['case']['sources']
         assert 'data' not in item and 'data_schema' not in item
         for run in item.get('saved_runs', []):
             assert 'estimation' not in run
-    assert any(x['id'] == 'n60' for x in examples)
+    assert any(x['id'] == 'n100' for x in examples)
 
 
 def test_estimation_is_rejected_without_mutating_identification(tmp_path):
@@ -67,4 +71,4 @@ def test_page_does_not_offer_estimation_inputs_or_actions():
         assert f'id="{identifier}"' not in html
         assert f"$('#{identifier}')" not in js
     assert "action:'estimate'" not in js
-    assert '识别公式、采用条件和证书结果' in html
+    assert '查看识别公式、界限和所需假设' in html

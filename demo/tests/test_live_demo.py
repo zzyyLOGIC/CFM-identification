@@ -104,12 +104,31 @@ def test_key_not_persisted_and_owner_isolation(tmp_path):
     engine.credential('a','longcat','');assert not engine.health('a')['configured']
 
 
-def test_upload_csv_does_not_send_outcome_rows(tmp_path,monkeypatch):
+@pytest.mark.parametrize('status,expected',[(400,'连接参数'),(401,'API 密钥'),(403,'访问权限'),
+    (404,'接口地址'),(429,'请求过密或可用额度不足'),(503,'稍后再试')])
+def test_provider_status_has_actionable_safe_message_and_no_automatic_retry(tmp_path,status,expected):
+    from cfm_id_llm.providers.base import ProviderError
+    engine=Engine(tmp_path/'runs');run=Run(owner='test',automatic_review=True);engine.runs[run.id]=run
+    calls=[]
+    def fail(r):
+        calls.append(r.id)
+        raise ProviderError('secret-test-marker: raw provider response must not reach the page',
+            code='HTTP_ERROR',diagnostics={'http_status':status,'raw_response':'secret-test-marker'})
+    engine.launch(run,fail);wait(run)
+    assert len(calls)==1 and run.stage=='STOPPED' and run.error['code']=='HTTP_ERROR'
+    assert run.error['http_status']==status
+    assert expected in run.error['message'] and f'HTTP {status}' in run.error['message']
+    assert '不需要为此补写研究条件' in run.error['message']
+    assert 'secret-test-marker' not in json.dumps(engine.view('test',run.id))
+    assert 'secret-test-marker' not in (engine.storage/run.id/'error.json').read_text('utf8')
+
+
+def test_classic_upload_csv_does_not_send_outcome_rows(tmp_path,monkeypatch):
     engine=Engine(tmp_path/'runs')
     def stop(*args):raise ValueError('STOP_BEFORE_REAL_MODEL')
     monkeypatch.setattr(engine,'call',stop)
     text='store,outcome\na,987654321\nb,123456789\n'
-    rid=engine.start('a',dict(question='比较门店使用工具与不使用的结果',allow_send=True,files=[
+    rid=engine.start('a',dict(question='比较门店使用工具与不使用的结果',allow_send=True,reading_mode='classic',files=[
         dict(name='sample.csv',role='document',content=base64.b64encode(text.encode()).decode())]))
     run=wait(engine.get('a',rid));sent=json.dumps(run.case)
     assert '987654321' not in sent and '123456789' not in sent
@@ -141,7 +160,7 @@ def test_edited_example_sources_are_new_input_not_saved_result(tmp_path,monkeypa
     engine=Engine(tmp_path/'runs')
     def stop(*args):raise ValueError('STOP_BEFORE_REAL_MODEL')
     monkeypatch.setattr(engine,'call',stop)
-    rid=engine.start('a',dict(question='只评价第一家门店的结果。',allow_send=True,example_id='n60',
+    rid=engine.start('a',dict(question='只评价第一家门店的结果。',allow_send=True,example_id='n100',
         source_edits=[dict(source_id='science',text='负责人尚未决定是否采用一致性。')]))
     run=wait(engine.get('a',rid))
     assert [s['source_id'] for s in run.case['sources']]==['science']
@@ -155,7 +174,16 @@ def test_http_csrf_and_static_isolation(tmp_path):
     connection=http.client.HTTPConnection('127.0.0.1',server.server_port)
     try:
         connection.request('GET','/');response=connection.getresponse();cookie=response.headers['Set-Cookie'].split(';')[0]
-        assert response.status==200;response.read()
+        assert response.status==200;homepage=response.read()
+        assert b'/vendor/katex/katex.min.js' in homepage and b'/model-math.js' in homepage
+        assert b'/symbolic-bounds.js' in homepage
+        for asset in ('/model-math.js','/symbolic-bounds.js','/vendor/katex/katex.min.js'):
+            connection.request('GET',asset);response=connection.getresponse()
+            assert response.status==200 and 'text/javascript' in response.headers['Content-Type']
+            assert "script-src 'self'" in response.headers['Content-Security-Policy']
+            assert len(response.read())>1000
+        connection.request('GET','/vendor/katex/../backend/engine.py',headers={'Cookie':cookie})
+        response=connection.getresponse();assert response.status==404;response.read()
         connection.request('GET','/api/health',headers={'Cookie':cookie});response=connection.getresponse()
         health=json.loads(response.read());assert health['reading_config']['a0_response_contract']=='target-first-skill-1'
         connection.request('POST','/api/credentials','{}',headers={'Cookie':cookie,'Content-Type':'application/json'})
