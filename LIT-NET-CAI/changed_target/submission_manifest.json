@@ -1,0 +1,17 @@
+{
+  "case_id": "LIT-NET-CAI",
+  "variant": "changed_target",
+  "variant_cn": "换目标题",
+  "paper": "Social Networks and the Decision to Insure",
+  "doi": "10.1257/app.20130442",
+  "public": {
+    "business_question": "business_question.md",
+    "data_dictionary": "data_dictionary.md",
+    "study_protocol": "study_protocol.md"
+  },
+  "research_only": {
+    "answer": "../../../research_only/LIT-NET-CAI/changed_target/answer.md"
+  },
+  "expected_outcome": "缺条件停止（论文给出 IV 公式与设计；软件当前未支持、本题也无 IV 数据）。",
+  "notes": "题面与参考答案分离；public 不含结果数值与结论。"
+}
