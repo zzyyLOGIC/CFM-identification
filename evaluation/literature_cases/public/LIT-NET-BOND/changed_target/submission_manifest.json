@@ -1,0 +1,17 @@
+{
+  "case_id": "LIT-NET-BOND",
+  "variant": "changed_target",
+  "variant_cn": "换目标题",
+  "paper": "A 61-million-person experiment in social influence and political mobilization",
+  "doi": "10.1038/nature11421",
+  "public": {
+    "business_question": "business_question.md",
+    "data_dictionary": "data_dictionary.md",
+    "study_protocol": "study_protocol.md"
+  },
+  "research_only": {
+    "answer": "../../../research_only/LIT-NET-BOND/changed_target/answer.md"
+  },
+  "expected_outcome": "缺条件停止（论文给出消息处理的传染估计与网络置换方法；软件当前未支持、本题也无识别朋友行为所需的外生变异）。",
+  "notes": "题面与参考答案分离；public 不含结果数值与结论。"
+}

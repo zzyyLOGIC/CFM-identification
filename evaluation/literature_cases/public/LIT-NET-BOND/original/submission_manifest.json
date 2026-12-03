@@ -1,0 +1,17 @@
+{
+  "case_id": "LIT-NET-BOND",
+  "variant": "original",
+  "variant_cn": "原题",
+  "paper": "A 61-million-person experiment in social influence and political mobilization",
+  "doi": "10.1038/nature11421",
+  "public": {
+    "business_question": "business_question.md",
+    "data_dictionary": "data_dictionary.md",
+    "study_protocol": "study_protocol.md"
+  },
+  "research_only": {
+    "answer": "../../../research_only/LIT-NET-BOND/original/answer.md"
+  },
+  "expected_outcome": "POINT（论文已报告完整直接效应、每朋友效应与总票数）。本次为改编题答案，未运行网络置换模拟；论文给出方法与数值，软件当前未复算。",
+  "notes": "题面与参考答案分离；public 不含结果数值与结论。"
+}
