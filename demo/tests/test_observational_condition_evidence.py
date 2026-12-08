@@ -16,8 +16,93 @@ def mocked_inventory(case, wire):
         if a['value'] is None:continue
         statements.append(dict(kind=kind,conditioning=conditioning,conditioning_definition='test source definition',
             status='ADOPTED' if a['value'] else 'NOT_ADOPTED',question=None,explanation='mocked independent reading',
+            scope_nodes=(a.get('covered_nodes') or ('ALL_STUDY_NODES' if a['value'] else s['facts']['target']['population'])) if code in semantics.SIGNATURES else None,
             evidence=reader.fields(case,s)['facts.assumptions.'+code]['evidence']))
-    return dict(schema_version=2,binding=semantics.binding(case,s),scientific_approval=False,statements=statements)
+    return dict(schema_version=3,binding=semantics.binding(case,s),scientific_approval=False,statements=statements)
+
+
+def test_outcome_range_is_retained_without_inventing_an_adoption_statement():
+    case,wire=fixture('observed')
+    case['sources'].append(dict(source_id='range',kind='OTHER',
+        text='Every outcome under every allocation is a score between 0 and 100.'))
+    wire['reference_context']=reader.refs(case)['context']
+    wire['assumptions']['finite_conditional_first_moments']['value']=None
+    wire['assumptions']['finite_conditional_first_moments']['source_ids']=[]
+    s=reader.inspect(case,wire)
+    inventory=mocked_inventory(case,wire)
+    inventory['statements'].append(dict(kind='OTHER',conditioning='NONE',conditioning_definition='',
+        status='ADOPTED',question=None,explanation='The declared outcome range is retained as a separate fact.',
+        evidence=[dict(source_id='range',quote=case['sources'][-1]['text'])]))
+    receipt,findings=semantics.check(case,s,inventory)
+    finite=next(x for x in findings if x['field']=='facts.assumptions.finite_conditional_first_moments')
+    assert finite['verdict']=='MATCH'
+    assert receipt['statements'][-1]['kind']=='OTHER'
+    assert s['facts']['assumptions']['finite_conditional_first_moments']['value'] is None
+    forged=deepcopy(s)
+    forged['facts']['assumptions']['finite_conditional_first_moments']['value']=True
+    inventory['binding']=semantics.binding(case,forged)
+    _,findings=semantics.check(case,forged,inventory)
+    assert next(x for x in findings if x['field']==finite['field'])['verdict']=='READING_ERROR'
+
+
+@pytest.mark.parametrize('status',['NOT_ADOPTED','ADOPTED','PENDING','NOT_INFERRED'])
+def test_unadopted_other_declaration_requires_independent_refusal(status):
+    case,wire=fixture('observed')
+    text='本次不采用其他未列出的简化。'
+    case['sources'].append(dict(source_id='other_decision',kind='OTHER',text=text))
+    refs=reader.refs(case);wire['reference_context']=refs['context']
+    alias=next(k for k,v in refs['aliases'].items() if v['doc_id']=='other_decision')
+    wire['not_adopted_declarations']=[dict(text=text,source_ids=[alias])]
+    s=reader.inspect(case,wire);before=deepcopy(s)
+    inventory=mocked_inventory(case,wire)
+    inventory['statements'].append(dict(kind='OTHER',conditioning='NONE',conditioning_definition='',
+        status=status,question=None,explanation='independent adoption inventory',
+        evidence=[dict(source_id='other_decision',quote=text)]))
+    _,findings=semantics.check(case,s,inventory)
+    note=next(x for x in findings if x['field']=='facts.not_adopted_declarations.0')
+    assert note['verdict']==('MATCH' if status=='NOT_ADOPTED' else 'READING_ERROR')
+    assert s==before and not s['facts']['additional_restrictions']
+    if status=='NOT_ADOPTED':
+        report=prepared(case,wire)
+        report['joint_entry']['condition_evidence']=inventory
+        out=entry.plan(case,report)
+        assert out['joint_entry']['state']=='REVIEW_REQUIRED' and not out['backend_called']
+        assert out['joint_entry']['reading']['facts']['not_adopted_declarations']==s['facts']['not_adopted_declarations']
+
+
+def test_nonadopted_note_cannot_hide_a_required_named_condition():
+    case,wire=fixture('observed');s=reader.inspect(case,wire)
+    evidence=reader.fields(case,s)['facts.assumptions.full_vector_conditional_exchangeability']['evidence']
+    wire['not_adopted_declarations']=[dict(text='本次不采用完整安排可比性。',
+        source_ids=wire['assumptions']['full_vector_conditional_exchangeability']['source_ids'])]
+    s=reader.inspect(case,wire);inventory=mocked_inventory(case,wire)
+    statement=next(x for x in inventory['statements'] if x['kind']=='VECTOR_EXCHANGEABILITY')
+    statement.update(status='NOT_ADOPTED',evidence=evidence)
+    _,findings=semantics.check(case,s,inventory)
+    named=next(x for x in findings if x['field']=='facts.assumptions.full_vector_conditional_exchangeability')
+    assert named['verdict']=='READING_ERROR'
+    assert next(x for x in findings if x['field']=='facts.not_adopted_declarations.0')['verdict']=='MATCH'
+
+
+def test_other_exposure_refusal_is_not_current_exposure_adoption():
+    case,wire=fixture('observed')
+    text='本题同伴状态是至少一人采用；本次不采用按精确采用人数决定潜在结果的假设。'
+    case['sources'].append(dict(source_id='separate-exposure',kind='OTHER',text=text))
+    wire['reference_context']=reader.refs(case)['context']
+    wire['assumptions']['potential_outcome_exposure_sufficiency'].update(value=None,source_ids=[],covered_nodes=[])
+    s=reader.inspect(case,wire);inventory=mocked_inventory(case,wire)
+    inventory['statements'].append(dict(kind='OTHER',conditioning='NONE',conditioning_definition='精确采用人数',
+        status='NOT_ADOPTED',question=None,explanation='拒绝的是另一同伴映射，原句原样保留。',
+        evidence=[dict(source_id='separate-exposure',quote=text)]))
+    receipt,findings=semantics.check(case,s,inventory)
+    field='facts.assumptions.potential_outcome_exposure_sufficiency'
+    assert next(x for x in findings if x['field']==field)['verdict']=='MATCH'
+    assert receipt['statements'][-1]['status']=='NOT_ADOPTED'
+    for value in (True,False):
+        altered=deepcopy(s);altered['facts']['assumptions']['potential_outcome_exposure_sufficiency']['value']=value
+        inventory['binding']=semantics.binding(case,altered)
+        _,findings=semantics.check(case,altered,inventory)
+        assert next(x for x in findings if x['field']==field)['verdict']=='READING_ERROR'
 
 
 def local_inventory(case, s, *, shared=False, status='ADOPTED'):
@@ -26,11 +111,13 @@ def local_inventory(case, s, *, shared=False, status='ADOPTED'):
         evidence=reader.fields(case,s)['facts.assumptions.'+code]['evidence'],explanation='basic premise mock',question=None)
         for code,(kind,conditioning) in semantics.BASIC_SIGNATURES.items()]
     statements += [dict(kind='RESULT_SUFFICIENCY',conditioning='NONE',conditioning_definition='',status='ADOPTED',
+        scope_nodes=s['facts']['assumptions']['potential_outcome_exposure_sufficiency']['covered_nodes'],
         evidence=evidence,explanation='same state, same result',question=None),
         dict(kind='EXPOSURE_MEAN_EXCHANGEABILITY',conditioning='LOCAL_C_AND_W',conditioning_definition='own binary feature and neighbors feature count',
+        scope_nodes=s['facts']['assumptions']['local_covariate_exposure_mean_exchangeability']['covered_nodes'],
         status=status,evidence=evidence,explanation='conditional on local C',question='Which declaration applies?' if status=='CONFLICT' else None)]
     if shared:statements.append(dict(statements[-1],conditioning='SHARED_B_AND_W',conditioning_definition='explicit shared stratum'))
-    return dict(schema_version=2,binding=semantics.binding(case,s),scientific_approval=False,statements=statements)
+    return dict(schema_version=3,binding=semantics.binding(case,s),scientific_approval=False,statements=statements)
 
 
 @pytest.mark.parametrize('persistent',[False,True])
@@ -65,6 +152,7 @@ def test_local_condition_cannot_also_approve_shared_stratum(persistent):
 def test_two_genuinely_declared_conditions_are_preserved():
     case,wire=fixture('nodewise');wire['assumptions']['full_vector_conditional_exchangeability']['value']=None
     wire['assumptions']['exposure_level_conditional_exchangeability']['value']=True
+    wire['assumptions']['exposure_level_conditional_exchangeability']['covered_nodes']=wire['target']['population']
     s=reader.inspect(case,wire)
     receipt,findings=semantics.check(case,s,local_inventory(case,s,shared=True))
     assert all(f['verdict']=='MATCH' for f in findings)

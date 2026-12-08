@@ -392,6 +392,8 @@ class Engine:
             self.event(run,'STOPPED','部分附件读取失败，请检查文件后重新提交。尚未调用模型。')
             return
         run.reading_mode=payload.get('reading_mode','direct_verify')
+        if getattr(run.network,'kind',None)=='DIRECTED' and run.reading_mode not in ('direct_verify','network_direct_verify','network_local_review'):
+            raise ValueError('有向关系文件目前接入默认读取与核验流程，未接入旧分阶段读取入口；原方向已保留。')
         if run.reading_mode in ('direct_verify','network_direct_verify','network_local_review'):
             self._direct_verify(run)
         elif run.reading_mode=='compact':
@@ -679,11 +681,13 @@ class Engine:
         from cfm_id_llm.providers.base import ProviderError
         try:return self.call(run,request,stage)
         except ProviderError as exc:
-            if exc.code == 'TIMEOUT' and run.automatic_direct_transport_retries < 1:
+            empty_transport=(exc.code=='TRANSPORT_ERROR' and exc.diagnostics.get('response_bytes')==0)
+            transient_http=(exc.code=='HTTP_ERROR' and exc.diagnostics.get('http_status') in (408,502,503,504))
+            if (exc.code=='TIMEOUT' or empty_transport or transient_http) and run.automatic_direct_transport_retries < 1:
                 run.automatic_direct_transport_retries += 1
-                self.save(run,stage+'_transport_recovery',dict(reason='TIMEOUT',attempts=1,
+                self.save(run,stage+'_transport_recovery',dict(reason=exc.code,attempts=1,
                     same_request=True,possible_duplicate_provider_charge=True,scientific_approval=False))
-                self.event(run,'READING','模型请求超时，后台按原请求重试一次。')
+                self.event(run,'READING','本次请求未收到完整答复，后台只重试当前请求一次，保留前面已完成的步骤。')
                 return self.call(run,request,stage+'_timeout_retry')
             if exc.code!='INCOMPLETE_COMPLETION' or exc.diagnostics.get('finish_reason')!='length':raise
             scope=stage
@@ -886,8 +890,8 @@ class Engine:
         run.case=deepcopy(run.case)
         from cfm_id.network_material_questions import DEGREE
         from cfm_id.sequential_policy_value import METHOD as policy_value
-        label='用户补充说明'
         prompts=previous.get('clarification_questions') or []
+        label=('对以下追问的补充：'+'；'.join(prompts)) if prompts else '用户补充说明'
         if (previous.get('proof') or {}).get('method') in (policy_value,DEGREE) and len(prompts)==1:
             label=prompts[0]
         run.case['sources'].append(dict(source_id=f'user_reply_{uuid4().hex[:8]}',kind='OTHER',label=label,text=text))

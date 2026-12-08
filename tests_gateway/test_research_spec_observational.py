@@ -44,8 +44,14 @@ def test_target_changes_invalidate_coordinates_and_preserve_direction():
             a.require_effect_coordinates(changed,original,exposure_kind=c.exposure.kind)
     reverse=replace(q,first=q.second,second=q.first)
     assert reverse.first==q.second
-    with pytest.raises(ValueError,match='REVERSE_OWN_NOT_CONNECTED'):
-        a.native_effect_request(reverse,cohort_evidence='fixed evaluation population')
+    # Native named effects retain their canonical direction; ordered terms
+    # bind the negative sign separately without mutating the original target.
+    assert a.native_effect_request(reverse,cohort_evidence='fixed evaluation population') == a.native_effect_request(q,cohort_evidence='fixed evaluation population')
+    study=a.effect_native_study(q,network_id='n',edges=c.study.edges,protocol_provenance='explicit source',
+        network_provenance='explicit network',graph_timing_claim='DECLARED_PRETREATMENT_FIXED')
+    left=a.ordered_effect_terms(q,study);right=a.ordered_effect_terms(reverse,study)
+    assert [(t.coordinates,t.coefficient) for t in right]==[(t.coordinates,-t.coefficient) for t in left]
+    assert reverse.first==q.second and reverse.second==q.first
 
 
 def test_nodewise_adjustment_uses_all_neighbors_even_with_core_partner_exposure():
@@ -105,3 +111,20 @@ def test_selected_information_source_is_not_implicitly_the_first_record():
     assert p['state']=='REVIEW_REQUIRED' and p['methods'][0]['source_index']==1
     r=execute(p)
     assert r['state']=='POINT' and r['independent_replay']
+
+
+@pytest.mark.parametrize('name',['observed','stratum'])
+def test_classic_execution_preserves_reversed_claim_and_native_certificate(name):
+    from cfm_id import network_extended_dispatch as d
+    from examples.network_extended_reference import execute
+    entry,raw=fixture(name)
+    forward=execute(d.inspect_methods(entry,raw))
+    raw['target']['first'],raw['target']['second']=raw['target']['second'],raw['target']['first']
+    backward=execute(d.inspect_methods(entry,raw))
+    assert backward['state']=='POINT' and backward['independent_replay']
+    assert backward['mathematical_claim']['target']['first']==[0,0]
+    assert backward['mathematical_claim']['expression']=='(-1) * ('+forward['mathematical_claim']['expression']+')'
+    # Separate source/decision bindings legitimately change certificate hashes;
+    # the canonical mathematical summary remains the same and both replayed.
+    summary=lambda x:{k:v for k,v in x.items() if k!='certificate_sha256'}
+    assert summary(backward['certificate']['native_certificate'])==summary(forward['certificate'])

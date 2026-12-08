@@ -37,8 +37,10 @@ def _proposes_object_network(draft):
         claim=facts.get(key)
         return claim.get('value') if isinstance(claim,dict) else None
     network=value('network')
-    return (isinstance(network,dict) and isinstance(network.get('nodes'),list)
-            and bool(network['nodes']) and any(
+    nodes=network.get('nodes') if isinstance(network,dict) else None
+    proposed_nodes=(isinstance(nodes,list) and bool(nodes)) or (
+        isinstance(nodes,dict) and isinstance(nodes.get('from_network'),str) and bool(nodes['from_network']))
+    return (isinstance(network,dict) and proposed_nodes and any(
                 isinstance(value(k),dict) and bool(value(k)) for k in ('exposure','contrast')))
 
 
@@ -49,6 +51,25 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
     from .direct_verification import verify
     if isinstance(case,BusinessCase):
         case=case.model_dump(mode="json")
+    if network is not None:
+        from cfm_id_llm import network_file_binding
+        transport_call=call
+        def call(request,stage):
+            if stage.startswith(('joint_source_read','joint_source_format')):
+                request,binding=network_file_binding.prepare_claim_request(request,network)
+                return network_file_binding.expand_claim_answer(transport_call(request,stage),binding)
+            return transport_call(request,stage)
+    if clarification_handoff:
+        original_call=call
+        def call(request,stage):
+            # Context only, never a replacement for fresh reading or audit.
+            # Applies to IV and DAG too, before their early reader branches.
+            if stage.startswith(('joint_source','joint_audit','joint_condition_semantics')):
+                request=dict(request);body=json.loads(request['user_prompt'])
+                body['clarification_handoff_not_evidence']=clarification_handoff
+                request['user_prompt']=json.dumps(body,ensure_ascii=False)
+                request['system_prompt']+='\n这是同一研究的追问继续。核对原问题、先前目标和本次补充；仅补充资料或决定前提不改变目标。真实目标变更须按新原文保留。先前读稿不是证据或批准，仍须从全部原文独立读取和审核。'
+            return original_call(request,stage)
     # An explicitly imported network is stronger routing evidence than wording
     # heuristics (e.g. "合作站" need not contain the keyword "邻居"). This only
     # chooses the existing response contract; it grants no scientific license.
@@ -64,8 +85,15 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
         network_readers={'NETWORK_OBSERVATIONAL_EFFECTS','NETWORK_OBSERVATIONAL_POLICY',
                          'NETWORK_FINITE_POLICY','NETWORK_JOINT_MEANS','NETWORK_LOCAL_BUNDLE'}
         hints=joint_natural_entry.route_hints(draft)
+        from .network_reading import object_network_case
+        source_network_cue=network is not None or network_focus or object_network_case(case)
         symbolic_fallback=None
-        if 'SYMBOLIC_MEAN_JOINT' in hints:
+        # A symbolic answer does not make the study an abstract mean model.
+        # Inspect the original network target before asking a generic reader
+        # to reproduce probability/consistency derivations as user conditions.
+        symbolic_network=('SYMBOLIC_MEAN_JOINT' in hints and
+            (source_network_cue or _proposes_object_network(draft)))
+        if 'SYMBOLIC_MEAN_JOINT' in hints and not symbolic_network:
             from . import symbolic_mean_entry
             prepared=symbolic_mean_entry.prepare(case,report,call)
             entry=(prepared or {}).get('joint_entry',{})
@@ -77,8 +105,8 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
             # Keep the stopped attempt; a new reader must recover and audit
             # every premise from the unchanged sources, never discard extras.
             symbolic_fallback=prepared
-        if (symbolic_fallback is not None or hints.intersection(network_readers) or report.get('local_targets')
-                or ((network is not None or _proposes_object_network(draft)) and not hints.difference({'OTHER'}))):
+        if (symbolic_network or symbolic_fallback is not None or hints.intersection(network_readers) or report.get('local_targets')
+                or ((source_network_cue or _proposes_object_network(draft)) and not hints.difference({'OTHER'}))):
             # A draft can solve a different target and hint at the wrong reader.
             # Independently read scope attributes before exposing its gaps.
             scope=None;feedback=None;route_attempts=[]
@@ -106,6 +134,14 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
                 # This neither repairs the draft nor grants scientific approval.
                 selected='NETWORK_LOCAL_BUNDLE'
             if selected is None:
+                if symbolic_network:
+                    from . import symbolic_mean_entry
+                    prepared=symbolic_mean_entry.prepare(case,report,call)
+                    if prepared is not None:
+                        prepared['reader_selection']=dict(reader='SYMBOLIC_MEAN_JOINT',
+                            reason='NO_SOURCE_SUPPORTED_NETWORK_REPLACEMENT',source_scope=scope,
+                            attempts=route_attempts,scientific_approval=False)
+                    return prepared
                 if symbolic_fallback is not None:
                     symbolic_fallback['reader_selection']=dict(reader='SYMBOLIC_MEAN_JOINT',
                         reason='NO_SOURCE_SUPPORTED_NETWORK_REPLACEMENT',source_scope=scope,
@@ -134,19 +170,19 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
                     observational_effect_entry if selected=='NETWORK_OBSERVATIONAL_EFFECTS' else
                     network_existing_entry if selected in network_existing_entry.FAMILIES else joint_natural_entry)
             def scoped_call(request,stage):
-                if clarification_handoff and stage.startswith(('joint_source_read','joint_source_format','joint_source_audit','joint_audit_format')):
-                    request=dict(request);body=json.loads(request['user_prompt'])
-                    body['clarification_handoff_not_evidence']=clarification_handoff
-                    request['user_prompt']=json.dumps(body,ensure_ascii=False)
-                    request['system_prompt']+='\n对照上次已审核的目标及本次回答。仅回答科学条件不能变更原目标；真实目标变更仍按新原文读取。旧读稿不作为原文证据或科学批准，全部新读稿仍须审核。'
                 if stage.startswith('joint_source_audit') or stage=='joint_audit_format_retry':
                     request=dict(request);body=json.loads(request['user_prompt'])
-                    body['reader_scope_to_verify']=scope
+                    # Only attributes actually selecting this reader constrain
+                    # its route. All study conditions/information are separately
+                    # and fully audited below; unused routing hints are not a
+                    # second scientific contract that the reader cannot edit.
+                    routing_scope=network_source_route.audit_attributes(scope)
+                    body['reader_scope_to_verify']=routing_scope
                     body['reader_scope_contract']=network_source_route.RULES
-                    body['fields']['coverage']['reader_scope_to_verify']=scope
+                    body['fields']['coverage']['reader_scope_to_verify']=routing_scope
                     if clarification_handoff:body['fields']['coverage']['clarification_handoff_not_evidence']=clarification_handoff
                     request['user_prompt']=json.dumps(body,ensure_ascii=False)
-                    request['system_prompt']+='\n独立核对reader_scope_to_verify与原文及当前候选是否一致，包含实际分配方式和局部状态/完整名单的区别；路线提示不是证据，不要沿错误入口改问或索要该题不需要的材料。范围不符在coverage中判READING_ERROR。'
+                    request['system_prompt']+='\n按reader_scope_contract独立核对reader_scope_to_verify与原文及当前候选是否一致，包含实际分配方式和局部状态/完整名单的区别；只核对所列的分派属性。未传入的局部范围字段不是固定政策的必填项。完整候选中的人群、权重、全部科学条件和资料范围仍逐项完整审核。路线提示不是证据，不要沿错误入口改问或索要该题不需要的材料。范围不符在coverage中判READING_ERROR。'
                 return call(request,stage)
             prepared=module.prepare(case,report,scoped_call)
             recovery=None

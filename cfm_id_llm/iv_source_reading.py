@@ -2,9 +2,10 @@
 import json
 from importlib.resources import files
 from typing import Literal
-from pydantic import Field,StrictInt
+from pydantic import Field,StrictInt,model_serializer
 from . import joint_reading as shared
 from .joint_reading import Strict,Claim,Condition,MaterialNote
+from .source_interpretation import RULES as SOURCE_INTERPRETATION
 
 class Study(Strict):
     population:str
@@ -14,6 +15,14 @@ class Study(Strict):
     treatment:str
     outcome:str
     binary_coding:dict[str,str]
+    binary_coding_complete:dict[Literal['instrument','treatment','outcome'],bool | None] | None = Field(default=None,
+        description='分别核对三个变量的0与1业务含义是否都由原文明确给出。两端均明确为true；原文明确遗漏编码为false；无法判断为null。描述中写“未说明”不表示编码完整。不能从常见用法或变量名称猜测。')
+
+    @model_serializer(mode='wrap')
+    def compatible(self,handler):
+        out=handler(self)
+        if self.binary_coding_complete is None:out.pop('binary_coding_complete',None)
+        return out
 
 class Target(Strict):
     description:str
@@ -32,6 +41,13 @@ class Information(Strict):
     cells:list[Cell]
     complete:bool | None
     same_scope:bool | None
+    jointly_observed:bool | None = Field(default=None,description='有限样本是否在同一批记录中共同观测工具、实际处理和结果。分开的边际表不是共同记录；未知留null。')
+
+    @model_serializer(mode='wrap')
+    def serialize(self,handler):
+        out=handler(self)
+        if self.jointly_observed is None:out.pop('jointly_observed',None)
+        return out
 
 class Reading(Strict):
     family:Claim[Literal['BINARY_IV','OTHER','UNKNOWN']]
@@ -42,9 +58,10 @@ class Reading(Strict):
     remaining:list[Condition]
     material_notes:list[MaterialNote]=Field(default_factory=list)
 
-def contract():return files('cfm_id_llm').joinpath('resources/iv_source/SKILL.md').read_text('utf8')
+def contract():return files('cfm_id_llm').joinpath('resources/iv_source/SKILL.md').read_text('utf8')+'\n'+SOURCE_INTERPRETATION
 def request(case,feedback=None):
-    schema=Reading.model_json_schema();schema['$defs']['Citation']['properties']['source_id']['enum']=list(shared.sources(case))
+    schema=shared.fragment_citation_schema(Reading.model_json_schema(),case)
+    schema['$defs']['Study']['required'].append('binary_coding_complete')
     return dict(system_prompt=contract(),user_prompt=json.dumps(dict(source_catalog=shared.sources(case),
         source_descriptions=shared.source_descriptions(case),output_schema=schema,reading_feedback_not_evidence=feedback),ensure_ascii=False))
 def inspect(case,raw):
@@ -55,12 +72,20 @@ def inspect(case,raw):
     codes=[v['code'] for v in s['conditions']]
     if len(codes)!=len(set(codes)):raise ValueError('DUPLICATE_IV_CONDITION')
     return s
+
+def inspect_current(case,raw):
+    s=inspect(case,raw)
+    completeness=s['study']['value'].get('binary_coding_complete')
+    if not isinstance(completeness,dict) or set(completeness)!={'instrument','treatment','outcome'}:
+        raise ValueError('IV_BINARY_CODING_COMPLETENESS_REQUIRED: 分别记录instrument、treatment、outcome的编码是否明确，不根据惯例补齐。')
+    return s
 def fields(s):
     out={k:s[k] for k in ('family','study','target','information')}
     for k in ('conditions','remaining','material_notes'):out.update({f'{k}.{i}':v for i,v in enumerate(s[k])})
     out['target_scope_crosscheck']=dict(target=s['target'],study=s['study'],evidence=s['target']['evidence'])
     out['coverage']=dict(candidate=s)
     return out
-def audit_request(case,s):return shared.audit_request(case,s,field_catalog=fields(s),reading_contract=contract())
+def audit_request(case,s):
+    return shared.specialized_audit_request(case,s,field_catalog=fields(s),source_request=request(case))
 def check_audit(case,s,raw):return shared.check_audit(case,s,raw,field_catalog=fields(s))
 binding=shared.binding

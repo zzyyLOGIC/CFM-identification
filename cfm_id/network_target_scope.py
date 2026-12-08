@@ -20,7 +20,7 @@ def table_rows(text):
     text=text.lstrip('\ufeff')
     numbered=text.startswith('工作表 ') and '（第一列为原文件行号）\n' in text
     if numbered:text=text.split('\n',1)[1]
-    rows=list(csv.reader(io.StringIO(text)))
+    rows=[row for row in csv.reader(io.StringIO(text)) if row]
     if numbered:
         if any(not r or r[0]!=str(i) for i,r in enumerate(rows,1)):
             raise ScopeGap('评价权重文件的工作表或行号不完整，请上传一张完整的权重表。')

@@ -154,9 +154,16 @@ def test_randomized_local_keeps_native_verdict_and_no_finite_questions(monkeypat
     case=dict(case_id='test',business_question='randomized local contrast',sources=[])
     draft=dict(verification_route='NETWORK_JOINT_MEANS');report=dict(draft=draft,decision='WITHHELD')
     monkeypatch.setattr('cfm_id.direct_verification.verify',lambda *a,**k:report)
+    from cfm_id import local_bundle_entry
+    seen=[]
+    def prepare(original,value,call):
+        seen.append(original)
+        return dict(value,joint_entry=dict(state='READING_RECHECK_REQUIRED'))
+    monkeypatch.setattr(local_bundle_entry,'prepare',prepare)
     out=project.direct_then_verify(case,lambda req,stage:draft if stage=='direct_draft' else source_scope(case,assignment='RANDOMIZED'),population_ate=True)
     assert out['decision']=='WITHHELD' and not out.get('clarification_questions')
-    assert out['reader_selection']['reader']=='DIRECT_NETWORK_VERIFICATION'
+    assert out['reader_selection']['reader']=='NETWORK_LOCAL_BUNDLE' and seen==[case]
+    assert not out.get('independent_replay') and not out.get('estimation_handoff_allowed')
 
 
 def test_finite_model_without_extra_relations_is_still_routable():

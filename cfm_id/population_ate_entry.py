@@ -164,9 +164,11 @@ def plan(case, report):
     if d["kind"]=="OBSERVATIONAL" and domain.kind!="binary":
         return _stop(report,"NOT_COVERED","POPULATION_ATE_NONBINARY_OBSERVATIONAL",
                      "当前Manski入口处理0/1结果，不能把这个结果改成二元变量。")
-    if t["output"]!="FORMULA":
-        return _stop(report,"NOT_COVERED","POPULATION_ATE_NUMERIC_REQUEST",
-                     "本入口提供总体识别公式；数值代入尚未接通，原数值需求已保留。")
+    from .population_ate_numeric import table
+    numeric=table(s)
+    if t["output"]!="FORMULA" and numeric is None:
+        return _stop(report,"NEEDS_INPUT","POPULATION_ATE_NUMERIC_SOURCE_REQUIRED",
+                     "数值计算需要对应总体概率；识别公式不要求填写数值。",["若要计算数值，请提供该人群的处理与结果联合总体概率；只有样本或只需公式也请说明。"])
     first,second=(t['treatment_0'],t['treatment_1']) if t['direction']=='0-1' else (t['treatment_1'],t['treatment_0'])
     items=[dict(code="target",label="确认本次问题和比较方向",quote=
         f"{t['population']}：{t['period']}的{t['outcome']}；{first} 减去 {second}。")]
@@ -262,16 +264,19 @@ def complete(case, report, review):
     if t['direction']=='0-1':
         from .population_ate_orientation import reverse_verified_ate
         formula,operation=reverse_verified_ate(result,t)
+    from .population_ate_numeric import substitute
+    numeric_value=substitute(result,s)
     first,second=(t['treatment_0'],t['treatment_1']) if operation else (t['treatment_1'],t['treatment_0'])
     target=dict(quantity="difference",scope="whole",population=t["population"],intervention=first,
                 reference=second,outcome=t["outcome"],time=t["period"])
-    answer=dict(target=target,status=result.status.value,functional=formula,value=None,
+    answer=dict(target=target,status=result.status.value,functional=formula,value=numeric_value,
         assumptions=[dict(statement=c["statement"],quote=_source_text(c)) for c in s["conditions"] if c["status"]=="ADOPTED"],
         estimate_handoff=dict(mode="STOP",reason="本接口交付识别公式与证书；不自动下发估计查询。"),
         reason="公式来自既有数学规则，已独立重放；结论以本次确认的条件为前提。")
     proof=dict(method="LEGACY_POPULATION_ATE",binder=VERSION,reading_binding=reading.binding(case,s),
         case_sha256=digest(case),review_binding=review["binding"],independent_replay=True,
         native_result=result.model_dump(mode="json"),spec_sha256=digest(spec.model_dump(mode="json")))
+    if numeric_value is not None:proof["population_substitution"]=dict(source_sha256=digest(s["population_table"]),value=numeric_value,estimator_executed=False)
     if operation:
         proof["target_operation"]=operation
         answer["reason"]="原方向的公式或界限由数学库核验，再按本题比较方向取负；证书与方向转换可重放，原来的0/1编码不变。"

@@ -8,8 +8,13 @@ from test_joint_natural_entry import fixture,prepared as historical_prepared
 
 def prepared(case,reading):
     from demo.tests.test_design_scope_audit import audit_fields
+    from cfm_id_llm.network_completeness_audit import VERSION
     report=historical_prepared(case,reading)
     report['joint_entry']['audit'].update(audit_fields(reading))
+    evidence=reading['network']['evidence']
+    report['joint_entry']['audit'].update(network_completeness_version=VERSION,
+        network_completeness=dict(basis='COMPLETE_DECLARED',evidence=deepcopy(evidence),
+            coverage_statement=evidence[0]['quote']))
     return report
 
 
@@ -33,8 +38,9 @@ def test_omitted_bounds_reread_without_asking_user_or_patching_values():
         calls.append(stage)
         if stage=='joint_source_read':return bad
         if stage=='joint_source_read_retry1':
-            feedback=json.loads(request['user_prompt'])['reading_feedback_not_evidence']
-            assert feedback['cause']=='READING_OMISSION'
+            body=json.loads(request['user_prompt'])
+            assert body['output_schema']['properties']['updates']['required']==['bounds']
+            assert body['previous_candidate_not_evidence']==bad
             return full
         if stage.startswith('joint_source_audit'):
             return prepared(case,full if 'retry' in stage else bad)['joint_entry']['audit']

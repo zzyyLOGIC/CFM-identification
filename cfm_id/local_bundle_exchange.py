@@ -15,6 +15,10 @@ def operator(report):
     study = {k: deepcopy(reading[k]['value']) for k in ('study', 'network', 'design', 'exposure')}
     scope = digest(study); queries = {}; outputs = []
     for part in parts:
+        # Two measured outcomes at the same arm are different population
+        # queries. Keep old fingerprints for historical single-outcome runs.
+        outcome=part['target'].get('outcome')
+        part_scope=digest(dict(study=study,outcome=outcome)) if outcome is not None else scope
         evidence = part['native_evidence']; terms = evidence['terms']; support = evidence['population_arm_support']
         if not part['independent_replay'] or len(terms) != len(support):
             raise ValueError('LOCAL_BUNDLE_PROOF_REQUIRED')
@@ -22,10 +26,13 @@ def operator(report):
         for term, probability in zip(terms, support):
             if not 0 < F(probability) <= 1:
                 raise ValueError('LOCAL_BUNDLE_POSITIVE_SUPPORT_REQUIRED')
-            coordinates = dict(kind='conditional_outcome_mean', study_binding=scope,
+            coordinates = dict(kind='conditional_outcome_mean', study_binding=part_scope,
                 unit=term['node_id'], own=term['own_treatment'], exposure=term['exposure_state'])
             key = 'q_' + digest(coordinates)[:24]
             query = dict(id=key, **coordinates, population_joint_support=probability)
+            if outcome is not None:query['outcome']=deepcopy(outcome)
+            if part.get('information_basis'):
+                query.update(numeric_value_available=False,observed_data=deepcopy(part['information_basis']))
             if key in queries and query != queries[key]:
                 raise ValueError('LOCAL_BUNDLE_QUERY_CONFLICT')
             queries[key] = query

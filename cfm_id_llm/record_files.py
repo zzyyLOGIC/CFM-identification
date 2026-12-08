@@ -15,7 +15,7 @@ class TableMapping(BaseModel):
     id_column: str
     treatment_column: str
     outcome_column: str
-    feature_columns: list[str] = Field(min_length=1)
+    feature_columns: list[str] = Field(default_factory=list)
     period_column: str | None = None
     treated_value: str
     untreated_value: str
@@ -29,7 +29,6 @@ class TableMapping(BaseModel):
 
 def read_records(path, mapping, network, *, shared_tables=None):
     m=TableMapping.model_validate(mapping)
-    if network is None: raise ValueError('表格数据需配套上传对象表和关系表；不会假设对象之间没有联系。')
     if not m.treated_value or not m.untreated_value or m.treated_value==m.untreated_value:
         raise ValueError('启用与未启用的原始编码须不同且非空。')
     columns=[m.id_column,m.treatment_column,m.outcome_column,*m.feature_columns]+([m.period_column] if m.period_column else [])
@@ -58,18 +57,22 @@ def read_records(path, mapping, network, *, shared_tables=None):
             if not period: raise ValueError(f'第{row}行时期缺失。')
             periods.add(period)
     if len(periods)>1: raise ValueError('选定表包含多个时期，请先选出本次研究时期；不会自动平均或丢弃其他时期。')
-    if set(by_id)!=set(network.nodes): raise ValueError('数据表与完整对象表的编号集合不一致；未回访对象也应保留一行，结果留空。')
-    ordered=[by_id[n] for n in network.nodes]; n=len(ordered); idx={u:i for i,u in enumerate(network.nodes)}
+    if network is not None and set(by_id)!=set(network.nodes): raise ValueError('数据表与完整对象表的编号集合不一致；未回访对象也应保留一行，结果留空。')
+    # A measurement table supplies record identities, not a relation graph or
+    # a no-interference assumption. Graph studies and unadjusted experiments
+    # may have no network file or covariates. Keep that absence explicit.
+    nodes=list(network.nodes) if network is not None else list(by_id)
+    ordered=[by_id[n] for n in nodes]
     obs=[i for i,(_,_,_,y) in enumerate(ordered) if y is not None]
     if not obs: raise ValueError('没有可用于估计的结果记录；仍可仅提交业务与研究材料做识别。')
-    schema=dict(version="autocfm-data-1",node_ids=list(network.nodes),feature_names=m.feature_columns,
+    schema=dict(version="autocfm-data-1",node_ids=nodes,feature_names=m.feature_columns,
         treatment=m.treatment+'；原表编码 '+m.treated_value+'→1，'+m.untreated_value+'→0',
         outcome=m.outcome,context=m.context+('；表中时期：'+next(iter(periods)) if periods else ''),
         outcome_kind=m.outcome_kind,feature_preprocessing='按用户选择列及编号对齐；数值特征未缩放、未插补。',observation_scheme=m.observation_scheme)
 
     if schema['outcome_kind'] not in ('CONTINUOUS','BINARY','COUNT'):
         raise ValueError('OUTCOME_KIND_REQUIRED')
-    if len(network.nodes)<2: raise ValueError('AT_LEAST_TWO_RECORD_NODES_REQUIRED')
+    if len(nodes)<2: raise ValueError('AT_LEAST_TWO_RECORD_NODES_REQUIRED')
     if any(not v.strip() or v!=v.strip() for v in m.feature_columns):
         raise ValueError('FEATURE_NAMES_MUST_BE_NONBLANK')
     ys=[ordered[i][3] for i in obs]
@@ -78,9 +81,9 @@ def read_records(path, mapping, network, *, shared_tables=None):
     if m.outcome_kind=='COUNT' and any(y<0 or y!=math.floor(y) for y in ys):
         raise ValueError('COUNT_OUTCOME_DECLARATION_MISMATCH')
     manifest=dict(file=path.name,sha256=t['sha256'],sheet=t['sheet'],header_row=t['header_row'],mapping=m.model_dump(mode='json'),
-        node_order=list(network.nodes),source_rows=[r[0] for r in ordered],observed_indices=obs,
+        node_order=nodes,source_rows=[r[0] for r in ordered],observed_indices=obs,
         other_sheets=t['other_sheets'],skipped_preamble_rows=t['skipped_preamble_rows'],
-        unused_columns=[h for h in t['headers'] if h not in columns],network_reference=network.token,
+        unused_columns=[h for h in t['headers'] if h not in columns],network_reference=network.token if network is not None else None,
         scientific_approval=False,raw_measurements_sent_to_llm=False)
 
     if shared_tables is not None:
@@ -89,7 +92,10 @@ def read_records(path, mapping, network, *, shared_tables=None):
                                           t['headers'], (r['values'] for r in t['rows'])))
         manifest.pop('raw_measurements_sent_to_llm')
         manifest['raw_measurements_in_shared_input'] = True
-    inventory=summarize_records(list(network.nodes),m.feature_columns,obs,[r[1] for r in ordered])
+    inventory=summarize_records(nodes,m.feature_columns,obs,[r[1] for r in ordered])
+    if network is None:
+        inventory['relation_information']='NOT_SUPPLIED'
+        inventory['limits']+='未提供对象关系文件；本表只确定记录编号，不声明对象间没有干扰。'
     return dict(schema=schema,rows=ordered,observed_indices=obs,manifest=manifest,inventory=inventory)
 
 

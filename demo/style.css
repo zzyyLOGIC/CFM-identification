@@ -52,3 +52,11 @@
 .model-math{display:inline-block;max-width:100%;overflow-x:auto;vertical-align:middle;white-space:normal;padding:3px 1px}
 .model-math math{font-size:1.12em;min-width:max-content}
 .model-math-block{display:block;background:white;border:1px solid var(--line);border-radius:10px;padding:16px 12px;margin:12px 0}
+.condition-choice{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:8px 22px;padding:18px;border:1px solid #c2d5cb;border-radius:10px;margin:14px 0;background:#f7fbf9;overflow-wrap:anywhere}
+.condition-choice>b,.condition-choice>span,.condition-choice>details{grid-column:1}
+.condition-choice>span{font-size:14px;font-weight:400;line-height:1.8}.condition-choice select{grid-column:2;grid-row:1/4;align-self:center;width:100%;margin:0}
+.condition-choice-note{font-size:13px;color:var(--muted)}.condition-choice-scope{font-size:12px;margin:0}
+.condition-choice-scope p{margin:6px 0;max-height:100px;overflow:auto}
+.condition-known{border-top:1px solid var(--line);padding-top:18px;margin-top:24px}
+.condition-known>ul{padding-left:20px;font-size:13px}.condition-known li{margin:12px 0}.condition-known li p{margin:4px 0;line-height:1.8;max-height:140px;overflow:auto;white-space:pre-wrap}
+@media(max-width:760px){.condition-choice{grid-template-columns:minmax(0,1fr)}.condition-choice select{grid-column:1;grid-row:auto;max-width:360px}}

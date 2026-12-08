@@ -19,7 +19,7 @@ class Scope(Strict):
     assignment:Claim[Literal['RANDOMIZED','SELF_SELECTED','OTHER','UNKNOWN']]
     mean_constraints:Claim[Literal['DECLARED','NOT_STATED','UNKNOWN']]
     local_scope: Claim[Literal['STANDARD','SCOPED_OR_MULTIPLE','UNKNOWN']] | None = None
-    policy_information:Claim[Literal['FULL_ASSIGNMENT_INFORMATION','SIGNATURE_MEANS','BOUNDED_MEAN_MODEL','OTHER','UNKNOWN']] | None = None
+    policy_information:Claim[Literal['FULL_ASSIGNMENT_INFORMATION','SIGNATURE_MEANS','BOUNDED_MEAN_MODEL','FINITE_SAMPLE_RECORDS','OTHER','UNKNOWN']] | None = None
     target_changed_by_reply: Claim[bool | None] | None = None
 
 RULES='''从全部原文和附件核对问题的形状，输出JSON，不解题，不选择更容易识别的目标，不批准科学条件。
@@ -32,7 +32,7 @@ assignment只读实际处理怎样产生：由抽签分配RANDOMIZED；对象自
 区分随机分配的性质和具体概率规则：原文明示实际随机抽取，但尚未说明独立抽签、固定名额、分组或各名单概率时，assignment仍为RANDOMIZED。缺少的具体规则由后续设计字段保持未知并追问；不能据此填写任何设计或概率。UNKNOWN仅指实际是否随机分配也没有说明。审核reader_scope时也遵循这一区分，不能把“具体联合规则未知”判成“随机性质未知”。
 mean_constraints指明确提到的额外均值等式、不等式或均值顺序，包括待定/不采用的声明；只说需要求均值、已知条件均值表或可比较性不是额外均值约束。
 区分具体关系与概括性闭合声明：明确给出一条均值关系及其采用态度用DECLARED；仅说“没有其他限制”“不另加效果不降、均值顺序等限制”表示没有具体额外关系，用NOT_STATED，不为这类闭合说明另选联合约束入口。后续详细读取仍须保留原文态度，不能因此删除材料里实际给出的关系。
-policy_information只读政策问题已有资料的形式：FULL_ASSIGNMENT_INFORMATION为完整安排的总体律或对应条件均值；SIGNATURE_MEANS为本人和同伴状态的总体条件均值；BOUNDED_MEAN_MODEL为明确给出了结果/均值范围的有限均值模型。单纯二元结果定义或希望求界不足以认定完整有限模型。mean_sufficiency（本人和同伴状态决定平均结果）是充分性前提，不是这里的额外均值等式或顺序。多种资料并存须在引用中保留；明确有限模型或额外均值约束优先送联合均值读取；否则保留实际资料形式。每次新读取均填写policy_information，不能从模型答案的POINT/PARTIAL反推。
+policy_information只读政策问题已有资料的形式：FULL_ASSIGNMENT_INFORMATION为完整安排的总体律或对应条件均值；SIGNATURE_MEANS为本人和同伴状态的总体条件均值；BOUNDED_MEAN_MODEL为明确给出了结果/均值范围的有限均值模型。单纯二元结果定义或希望求界不足以认定完整有限模型。mean_sufficiency（本人和同伴状态决定平均结果）是充分性前提，不是这里的额外均值等式或顺序。多种资料并存须在引用中保留。上述有限模型或额外均值约束优先联合均值读取的规则，仅用于固定政策目标；不能套用到观察性LOCAL_CONTRAST。观察性局部比较仍保留原平均方式和总体资料，由观察性局部读取合同同时表达额外均值关系；不能因mean_constraints=DECLARED就判定该入口有误。有限逐对象或逐次观测记录用FINITE_SAMPLE_RECORDS，不将其当完整均值模型。非政策问题的policy_information留UNKNOWN，不把局部状态均值误当成政策信息。每次新读取均填写policy_information，不能从模型答案的POINT/PARTIAL反推。
 未知留UNKNOWN/null；未声明额外均值关系可填NOT_STATED。单一问题single_question=true，多问题false，不明确null。除UNKNOWN/null/NOT_STATED外均给原文片段引用。可以引用多段。'''
 
 def binding(case):return digest(['network-source-route/1',case])
@@ -40,7 +40,7 @@ def binding(case):return digest(['network-source-route/1',case])
 def request(case,feedback=None,continuation=None):
     schema=Scope.model_json_schema()
     schema['properties']['binding']['const']=binding(case)
-    schema['$defs']['Citation']['properties']['source_id']['enum']=list(source.sources(case))
+    source.fragment_citation_schema(schema,case)
     schema.setdefault('required',[]).append('policy_information')
     schema['required'].append('local_scope')
     return dict(system_prompt=RULES,user_prompt=json.dumps(dict(binding=binding(case),
@@ -74,7 +74,8 @@ def check(case,raw,continuation=None):
         reply_ids=set(continuation['reply_source_ids'])
         if not any(e['source_id'].split('#L')[0] in reply_ids for e in change['evidence']):
             raise ValueError('CLARIFICATION_REPLY_EVIDENCE_REQUIRED')
-        if change['value'] is False and result['target']['value']!=continuation['source_scope']['target']['value']:
+        prior_scope=continuation.get('source_scope')
+        if prior_scope and change['value'] is False and result['target']['value']!=prior_scope['target']['value']:
             raise ValueError('UNCHANGED_QUESTION_TARGET_DRIFT: 核对用户补充是否改变原目标；不能把仅确认前提改成完整政策比较')
     elif change is None:result.pop('target_changed_by_reply',None)
     return result
@@ -82,26 +83,49 @@ def check(case,raw,continuation=None):
 def continuation(case,previous_case,report):
     """Carry audited intent, not approval, across an append-only clarification."""
     from copy import deepcopy
-    from . import observational_effect_source as reader
+    from . import observational_effect_source,iv_source_reading,local_bundle_reading
     if not previous_case or not report:return None
     before=deepcopy(case);before['sources']=previous_case['sources']
     if before!=previous_case or case['sources'][:len(previous_case['sources'])]!=previous_case['sources']:return None
     added=case['sources'][len(previous_case['sources']):]
     e=report.get('joint_entry') or {};sel=report.get('reader_selection') or {}
-    if not added or e.get('case_sha256')!=digest(previous_case) or sel.get('reader')!=reader.FAMILY:return None
+    readers={'NETWORK_OBSERVATIONAL_EFFECTS':observational_effect_source,
+        'BINARY_IV_SOURCE':iv_source_reading,'NETWORK_LOCAL_BUNDLE':local_bundle_reading,
+        'DAG_SINGLE_SOURCE':source,'DAG_JOINT_ID':source,'DAG_EVENT_CONTRAST':source}
+    reader=readers.get(e.get('operation'))
+    if reader is None and sel.get('reader')==observational_effect_source.FAMILY:reader=observational_effect_source
+    if not added or reader is None or e.get('case_sha256')!=digest(previous_case):return None
     s=reader.inspect(previous_case,e['reading']);a=reader.check_audit(previous_case,s,e['audit'])
-    if any(f['verdict']!='MATCH' for f in a['findings'] if f['field'] in ('target_scope_crosscheck','facts.target')):return None
-    if not sel.get('source_scope') or not report.get('clarification_questions'):return None
+    target_findings=[f for f in a['findings'] if f['field'] in ('target_scope_crosscheck','facts.target','target','dag_target') or f['field'].startswith('targets.')]
+    if not target_findings or any(f['verdict']!='MATCH' for f in target_findings):return None
+    if not report.get('clarification_questions'):return None
+    if reader is observational_effect_source:
+        target=s['facts']['target'];study=s['facts']['study'];conditioning=s['facts']['conditioning']
+    else:
+        target=(s.get('dag_target') or s.get('target') or {}).get('value',s.get('targets'))
+        study=(s.get('study') or s.get('graph') or {}).get('value');conditioning=None
     return dict(previous_case_sha256=digest(previous_case),previous_reading_binding=reader.binding(previous_case,s),
-        source_scope=deepcopy(sel['source_scope']),target=deepcopy(s['facts']['target']),
-        study=deepcopy(s['facts']['study']),conditioning=deepcopy(s['facts']['conditioning']),
+        source_scope=deepcopy(sel.get('source_scope')),target=deepcopy(target),
+        study=deepcopy(study),conditioning=deepcopy(conditioning),previous_operation=e.get('operation'),
         questions=deepcopy(report['clarification_questions']),reply_source_ids=[x['source_id'] for x in added],
         scientific_approval=False)
 
+def audit_attributes(scope):
+    """Only asserted route attributes constrain the downstream source audit.
+
+    UNKNOWN means the classifier did not determine a value. The full reader
+    must resolve it from sources or preserve a real gap; it must not be forced
+    to repeat the classifier's uncertainty or approve an inferred design.
+    """
+    keys=['target','assignment','single_question']
+    if scope['target']['value'] not in ('LOCAL_MEAN','LOCAL_CONTRAST'):
+        keys+=['mean_constraints','policy_information']
+    return {k:scope[k] for k in keys if k in scope and scope[k]['value'] not in (None,'UNKNOWN')}
+
+
 def select(scope):
-    if (scope['target']['value'] in ('LOCAL_MEAN','LOCAL_CONTRAST') and scope['assignment']['value'] in ('RANDOMIZED','UNKNOWN')
-            and (scope['assignment']['value']=='UNKNOWN' or scope['target']['value']=='LOCAL_MEAN'
-                 or scope['single_question']['value'] is False or (scope.get('local_scope') or {}).get('value')=='SCOPED_OR_MULTIPLE')):
+    if (scope['target']['value'] in ('LOCAL_MEAN','LOCAL_CONTRAST')
+            and scope['assignment']['value'] in ('RANDOMIZED','UNKNOWN')):
         # The local source reader can retain an unknown design and obtain a
         # source-audited clarification. Selecting it does not assert randomization;
         # its planner blocks until the actual assignment and premises are known.
@@ -110,7 +134,7 @@ def select(scope):
     t=scope['target']['value'];a=scope['assignment']['value']
     if t=='LOCAL_CONTRAST' and a=='SELF_SELECTED':return 'NETWORK_OBSERVATIONAL_EFFECTS'
     if t in ('FIXED_POLICY_LEVEL','FIXED_POLICY_CONTRAST','FINITE_POLICY_MIXTURE_MEAN','FINITE_POLICY_MIXTURE_CONTRAST') and a=='SELF_SELECTED':return 'NETWORK_OBSERVATIONAL_POLICY'
-    if t in ('FINITE_POLICY_MIXTURE_MEAN','FINITE_POLICY_MIXTURE_CONTRAST') and a=='RANDOMIZED':
+    if t in ('FINITE_POLICY_MIXTURE_MEAN','FINITE_POLICY_MIXTURE_CONTRAST') and a in ('RANDOMIZED','UNKNOWN'):
         info=(scope.get('policy_information') or {}).get('value')
         if scope['mean_constraints']['value']=='DECLARED' or info=='BOUNDED_MEAN_MODEL':
             return 'NETWORK_JOINT_MEANS'
@@ -118,9 +142,9 @@ def select(scope):
     # A bounded finite model need not have additional equalities or orders.
     # Its supported information, completeness and scientific gates remain in
     # the selected reader and native planner, not in this routing inventory.
-    if t in ('FIXED_POLICY_LEVEL','FIXED_POLICY_CONTRAST') and a=='RANDOMIZED':
+    if t in ('FIXED_POLICY_LEVEL','FIXED_POLICY_CONTRAST') and a in ('RANDOMIZED','UNKNOWN'):
         info=(scope.get('policy_information') or {}).get('value')
-        if scope['mean_constraints']['value']=='NOT_STATED' and info in ('FULL_ASSIGNMENT_INFORMATION','SIGNATURE_MEANS'):
+        if scope['mean_constraints']['value']=='NOT_STATED' and info in ('FULL_ASSIGNMENT_INFORMATION','SIGNATURE_MEANS','FINITE_SAMPLE_RECORDS'):
             return 'NETWORK_FINITE_POLICY'
         return 'NETWORK_JOINT_MEANS'
     return None

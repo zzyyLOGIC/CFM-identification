@@ -6,12 +6,17 @@ from . import dag_id_route as native,joint_natural_entry as workflow
 
 OPERATION='DAG_SINGLE_SOURCE'
 
-def problem_from_source(case,s,*,confirmed):
+def problem_from_source(case,s,*,confirmed,pending_codes=(),decision_binding=None):
     if workflow.active_graph_restrictions(s):raise ValueError('DAG_EXTRA_LINEAR_CONSTRAINT')
     g=s['graph']['value'];t=s['dag_target']['value'];info=s['dag_information']['value']
     cs={c['code']:c for c in s['conditions']}
     def ids(claim):return list(dict.fromkeys(x['source_id'] for x in claim['evidence']))
-    def claim(code):return dict(value=cs[code]['status']=='ADOPTED',source_ids=ids(cs[code]))
+    if confirmed and pending_codes and not decision_binding:raise ValueError('SINGLE_ID_DECISION_BINDING_REQUIRED')
+    def claim(code):
+        # A new adoption comes from the actual bound user decision, never from
+        # a made-up quotation in materials that originally left it unknown.
+        refs=([f'review/{decision_binding}/{code}'] if confirmed and code in pending_codes else ids(cs[code]))
+        return dict(value=cs[code]['status']=='ADOPTED' or code in pending_codes,source_ids=refs)
     scope={k:claim(v) for k,v in dict(static_acyclic='recursive_scm',graph_complete='graph_complete',
         latent_causes_accounted='graph_complete',independent_errors='recursive_scm',
         perfect_intervention='perfect_intervention',no_between_unit_interference='no_between_unit_interference').items()}
@@ -27,7 +32,7 @@ def problem_from_source(case,s,*,confirmed):
     return old_reader.to_problem(old,graph_source='independently source-audited reading '+reader.binding(case,s),
         materials_sha256=digest(case),researcher_confirmed=confirmed)
 
-def plan_validated(case,r):
+def plan_validated(case,r,*,pending=None):
     # Called only after all required source fields/conditions and extra claims
     # have been checked by the shared planner. Preserve native declarations.
     e=r['joint_entry'];s=e['reading'];t=s['dag_target']['value'];info=s['dag_information']['value'];g=s['graph']['value']
@@ -40,12 +45,15 @@ def plan_validated(case,r):
         return workflow.stop(r,'NEEDS_INPUT','SINGLE_ID_VARIABLE_COVERAGE','总体联合分布未覆盖图中的全部观测变量。',['已有总体联合分布具体覆盖图中的哪些变量？'])
     # A source declaration is not a human confirmation; graph_status is set
     # only at complete(), after the bound scientific sheet is accepted.
-    p=problem_from_source(case,s,confirmed=False);e['problem']=p
+    pending=pending or {}
+    p=problem_from_source(case,s,confirmed=False,pending_codes=pending);e['problem']=p
     cs={c['code']:c for c in s['conditions']}
     required=(*workflow.DAG_REQUIRED,'no_between_unit_interference')
     items=[dict(code='target',label='本次干预与结果',quote=t['context']+'；设定 '+t['treatments'][0]+'；结果 '+t['outcome'][0])]
     items += [dict(code=k,label=workflow.LABELS[k],quote=cs[k]['statement']) for k in required]
+    items=workflow.condition_decisions.replace_items(items,pending)
     sheet=dict(kind='joint_natural',items=items,case_sha256=digest(case),reading_binding=reader.binding(case,s),draft_sha256=r['draft_sha256'])
+    if workflow.condition_decisions.enabled(e):sheet['decision_format']=workflow.condition_decisions.VERSION
     sheet['binding']=digest([sheet.copy(),e['audit'],p]);r['condition_review']=sheet
     return workflow.stop(r,'REVIEW_REQUIRED',None,'图、研究目标和资料已核对，请确认原文声明的科学前提。')
 
@@ -57,7 +65,8 @@ def complete(case,report,review):
     r=workflow.plan(case,workflow.base(report,case,s,a));current=r['joint_entry']
     if r.get('condition_review')!=report.get('condition_review') or current.get('problem')!=e.get('problem'):raise ValueError('SINGLE_ID_REVIEW_CHANGED')
     if workflow.record_review_decisions(r,review):return r
-    p=problem_from_source(case,s,confirmed=True)
+    pending=[item['code'] for item in r['condition_review']['items'] if item.get('requires_choice')]
+    p=problem_from_source(case,s,confirmed=True,pending_codes=pending,decision_binding=review['binding'])
     nr=native.submit(p,dict(version=p['version'],problem_sha256=native.digest(p),authority=review['authority'],
         reviewer='homepage researcher',evidence='source audit plus explicit current scientific confirmation '+review['binding'],
         decisions={k:'ACCEPTED' for k in native.DECISIONS}))

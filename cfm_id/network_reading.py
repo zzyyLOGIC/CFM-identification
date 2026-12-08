@@ -21,9 +21,24 @@ CUES = {
 }
 
 
-def network_case(case):
+def object_network_case(case):
+    """Propose a source-reading contract, never a mathematical conclusion.
+
+    Object-network vocabulary may be Chinese or English. It is intentionally
+    only a cue; the independent source reader/auditor must still distinguish
+    an object network from a variable graph and check every fact.
+    """
     texts = [case["business_question"]] + [s["text"][:14000] for s in case["sources"]]
-    return any(re.search(r"干扰|同伴|邻居|邻站|邻港|邻接|邻边|合作门店|合作联系人|伙伴|朋友|相互影响|互相影响|溢出|搭档|相连|联系图|network.edges|interference|spillover|neighbou?r", t, re.I) for t in texts)
+    return any(re.search(r"同伴|邻居|邻站|邻港|邻接|邻边|合作门店|合作联系人|伙伴|朋友|搭档|相连|联系图|关系表|关系网|network[._ ]edges|neighbou?r|\b(?:friends?|friendships?|peers?|collaborators?)\b|\b(?:social|cooperation|contact|nomination|object)\s+network\b", t, re.I) for t in texts)
+
+
+def network_case(case):
+    # Retain the historical prompt cue, including generic interference. It is
+    # weaker than an object-relationship cue: "no interference" also occurs
+    # in ordinary ATE problems and must not force their network routing.
+    texts=[case['business_question']]+[s['text'][:14000] for s in case['sources']]
+    return object_network_case(case) or any(re.search(
+        r'干扰|相互影响|互相影响|溢出|interference|spillover',t,re.I) for t in texts)
 
 
 def records(case):

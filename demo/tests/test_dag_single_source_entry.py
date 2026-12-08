@@ -44,3 +44,20 @@ def test_single_id_sample_is_not_promoted_and_extra_constraint_not_erased():
     s['dag_information']['value']['kind']='FULL_JOINT_POPULATION_LAW'
     s['remaining']=[dict(code='specified_adjustment',statement='只允许控制W，不得改用其他公式',status='ADOPTED',evidence=s['family']['evidence'])]
     assert prepared(case,s)['joint_entry']['reason_code']=='UNEXPRESSED_ADDITIONAL_RESTRICTION'
+
+
+def test_single_dag_pending_science_never_rewrites_source_or_skips_review():
+    from demo.tests.test_condition_decisions import pending, modern, decision
+    case,s=fixture();expected=finish(case,s)
+    pending(s,['recursive_scm','perfect_intervention','strict_positivity'])
+    original=deepcopy(s)
+    reviewable=modern(case,prepared(case,s),workflow.plan)
+    assert reviewable['joint_entry']['state']=='REVIEW_REQUIRED'
+    assert not reviewable['backend_called']
+    unsure=decision(reviewable);unsure['decisions']['strict_positivity']='UNSURE'
+    waiting=workflow.complete(case,reviewable,unsure)
+    assert waiting['joint_entry']['state']=='REVIEW_REQUIRED' and not waiting['backend_called']
+    done=workflow.complete(case,waiting,decision(waiting))
+    assert done['independent_replay'] and workflow.replay(case,done['draft'],done)
+    assert done['joint_entry']['reading']==reviewable['joint_entry']['reading'] and s==original
+    assert done['joint_entry']['native_result']['certificate']['native']['certificate']==expected['joint_entry']['native_result']['certificate']['native']['certificate']

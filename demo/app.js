@@ -2,6 +2,14 @@
 const $=s=>document.querySelector(s), esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let csrf='', examples=[], selected=null, runId=null, timer=null, current=null, reviewSignature='', records={}, rowBindings=[], reviewSubmitting=false, querySubmitting=false, serviceFeatures=[], conditionTerms={};
 let coverageInfo=null;
+// Reuse the optional comparison widget with this ID-only server's CSRF/session.
+window.AutoCFMAPI={request:(path,payload)=>api(path,payload),url:path=>path};
+function conditionResult(result){
+ if(result&&!result.state&&result.joint_entry?.completed)
+  return {state:result.joint_entry.state,independent_replay:result.independent_replay,direct_verification:result};
+ return result;
+}
+
 let providerCatalog={},savedConnection=null,providerSettingsDirty=false,displayedConnection='',providerTouched=false;
 const names={POINT:'可点识别',PARTIAL:'可确定上下界',NEEDS_INPUT:'需要补充信息',CHECK_BLOCKED:'审核未通过',REVIEW_REQUIRED:'等待研究者审核',READING_RECHECK_REQUIRED:'读取需要复核',UNSUPPORTED:'当前方法未覆盖',ADAPTER_NOT_CONNECTED:'此类问题暂未接通',NO_ADAPTER:'估计目标未接通',ESTIMATED:'估计已完成',FAILED:'本次执行未完成'};
 const stageNames={PREPARING:'整理输入',READING:'读取业务',SELECT_QUERY:'选择问题',REVIEW_REQUIRED:'等待核对',READING_FACTS:'读取事实',IDENTIFYING:'计算并验证识别结果',ESTIMATING:'效应估计',RESULT:'执行结束',STOPPED:'本次分析已停止'};
@@ -124,7 +132,20 @@ $('#question').oninput=()=>{
 };
 function literatureComparisonHTML(x){const a=x.literature_comparison;if(!a)return '';return `<details class="optional literature-comparison"><summary>改编来源与公式依据：${esc(a.label)}</summary><p>${esc(a.verdict)}</p><ul>${a.checks.map(t=>`<li>${esc(t)}</li>`).join('')}</ul><p class="muted">${esc(a.execution_boundary)}</p></details>`;}
 function clarificationPracticeHTML(x){const p=x.clarification_practice;return p?`<details class="optional"><summary>${esc(p.title)}</summary><p>${esc(p.answer)}</p><p class="muted">${esc(p.note)}</p></details>`:'';}
-function showExample(x){$('#saved').hidden=false;$('#saved-title').textContent=x.title;const body=x.saved_runs?.length?`<details class="optional"><summary>历史运行说明</summary><p>${esc(x.verification_note)}</p></details>`+x.saved_runs.map(r=>`<h3>${esc(r.title)}</h3>`+resultHTML(r.result,null)).join(''):x.saved?resultHTML(x.saved,null):`<p>${esc(x.case.business_question)}</p><p class="muted">${esc(x.verification_note||'该示例用于现场重新读取。')}</p>`;$('#saved-result').innerHTML=literatureComparisonHTML(x)+body+clarificationPracticeHTML(x);$('#saved').scrollIntoView({behavior:'smooth',block:'start'});}
+function showExample(x){
+ $('#saved').hidden=false;$('#saved-title').textContent=x.title;
+ const box=$('#saved-result');box.innerHTML=literatureComparisonHTML(x);
+ const saved=x.saved_runs||[];
+ if(saved.length){
+  const note=document.createElement('p');note.className='muted';note.textContent=x.verification_note||'历史结果；打开对照时重新核验证书。';box.append(note);
+  saved.forEach((r,index)=>{const item=document.createElement('section');
+   item.innerHTML='<h3>'+esc(r.title)+'</h3>'+resultHTML(r.result,null);box.append(item);
+   window.ConditionComparisonUI?.attach(item,{example_id:x.id,saved_index:index},conditionResult(r.result));
+  });
+ }else if(x.saved){box.innerHTML+=resultHTML(x.saved,null);}
+ else{box.innerHTML+='<p>'+esc(x.case.business_question)+'</p><p class="muted">'+esc(x.verification_note||'该示例用于现场重新读取。')+'</p>';}
+ box.insertAdjacentHTML('beforeend',clarificationPracticeHTML(x));$('#saved').scrollIntoView({behavior:'smooth',block:'start'});
+}
 async function upload(file,role){const bytes=new Uint8Array(await file.arrayBuffer());let parts=[];for(let i=0;i<bytes.length;i+=32768)parts.push(String.fromCharCode(...bytes.subarray(i,i+32768)));return {name:file.name,role,content:btoa(parts.join(''))};}
 $('#documents').onchange=()=>{$('#file-list').innerHTML=Array.from($('#documents').files).map(f=>`<span class="file-chip">${esc(f.name)} · ${(f.size/1024).toFixed(0)} KB</span>`).join('');};
 $('#key-file').onchange=async()=>{let text=await $('#key-file').files[0]?.text();if(text!==undefined){$('#api-key').value=text.trim();text=null;$('#key-file').value='';$('#key-status').textContent='密钥已导入，请保存模型设置';}};
@@ -155,19 +176,39 @@ function boundContrastHTML(report){
 }
 function renderNetworkConditions(run){
  const panel=$('#network-conditions'), form=$('#network-condition-form'), sheet=run.result?.condition_review;
- panel.hidden=!sheet||run.result.estimation_handoff_allowed||run.result.population_ate?.completed||run.result.joint_entry?.completed||
+ panel.hidden=!sheet||run.result.estimation_handoff_allowed||run.result.population_ate?.completed||(run.result.joint_entry?.completed&&!run.result.joint_entry?.pending_review)||
   ['COMPLETED','INCOMPLETE'].includes(run.result.local_targets?.state)||run.busy;
  if(panel.hidden)return;
- if(form.dataset.binding!==sheet.binding){
+ const reviewRenderKey=sheet.binding+'|'+JSON.stringify(run.result.review_record?.decisions||{});
+ if(form.dataset.reviewRenderKey!==reviewRenderKey){
+  form.dataset.reviewRenderKey=reviewRenderKey;
   form.dataset.binding=sheet.binding;
   $('#network-condition-message').textContent='';
   const fields=sheet.items.map(item=>`<label><b>${esc(item.label)}</b><span>${esc(item.quote)}</span><select required name="${esc(item.code)}"><option value="">请选择</option><option value="ADOPTED">本次采用</option><option value="UNSURE">暂不确定</option><option value="DECLINED">本次不采用</option></select></label>`).join('');
   const bundle=run.result.joint_entry?.operation==='NETWORK_LOCAL_BUNDLE';
   $('#network-condition-items').innerHTML=bundle?'<p>下方已分别列出每个问题的名单和权重。请确认以下原材料中的研究前提；确认不会扩大它们的适用范围。</p><ul>'+sheet.items.filter(x=>!['targets','information'].includes(x.code)).map(x=>'<li>'+esc(x.quote)+'</li>').join('')+'</ul><details><summary>有不同意见或暂不确定：展开调整</summary>'+fields+'</details>':fields;
+  const choices=sheet.decision_format==='condition-decisions/1';
+  const alreadyChosen=x=>run.result.joint_entry?.pending_review&&run.result.review_record?.decisions?.[x.code]==='ADOPTED';
+  const pending=sheet.items.filter(x=>x.requires_choice===true&&!alreadyChosen(x));
+  if(choices){
+   const known=sheet.items.filter(x=>!x.requires_choice||alreadyChosen(x));
+   const field=item=>'<label class="condition-choice"><b>'+esc(item.label)+'</b><span>'+esc(item.explanation||item.quote)+'</span>'+
+    ((item.required_scopes||[item.required_scope]).filter(Boolean).map(scope=>'<details class="condition-choice-scope"><summary>适用范围'+(scope.target_indices?' · 第 '+scope.target_indices.map(i=>i+1).join('、')+' 问':'')+'</summary><p>'+esc([scope.outcome,scope.period].filter(Boolean).join(' · '))+'</p><p>'+esc(scope.population||((scope.nodes||[]).length+(scope.assignment_scope==='DECLARED_VARIABLE_CAUSAL_MODEL'?' 个变量：':' 个对象：')+(scope.nodes||[]).join('、')))+'</p><p>'+esc(scope.assignment_scope==='DECLARED_VARIABLE_CAUSAL_MODEL'?'本次因果图中声明的变量与干预。':scope.assignment_scope==='DECLARED_BINARY_IV_MODEL'?'本次人群、邀请、实际处理与结果。':'本次研究的所有完整处理安排。')+'</p></details>').join(''))+
+    '<select required name="'+esc(item.code)+'"><option value="">请选择</option><option value="ADOPTED">本次采用</option><option value="DECLINED">本次不采用</option><option value="UNSURE">暂不确定</option></select></label>';
+   $('#network-condition-items').innerHTML=(pending.length?'<h4>需要你决定的前提</h4><p class="condition-choice-note">以下前提在材料中尚未明确采用。请逐项选择；不采用或暂不确定时，本次不会按这些前提计算。</p>'+pending.map(field).join(''):'')+
+    (known.length?'<section class="condition-known"><h4>已核对的内容</h4><ul>'+known.map(x=>'<li><b>'+esc(x.label)+'</b>'+
+     (alreadyChosen(x)&&x.requires_choice?'<p>本次已确认采用。</p>':['information','observed_data_scope','outcome_domain'].includes(x.code)||x.quote.length>320?'<details><summary>查看说明与原文</summary><p>'+esc(x.quote)+'</p></details>':'<p>'+esc(x.quote)+'</p>')+'</li>').join('')+'</ul><details><summary>有不同意见，展开修改</summary>'+known.map(field).join('')+'</details></section>':'');
+  }
   const submit=form.querySelector?.('button');
-  if(submit){submit.textContent=bundle?'确认以上问题与前提，继续':'提交本次判断';submit.type=bundle?'button':'submit';
-   submit.onclick=bundle?()=>{if(current?.busy)return;for(const item of sheet.items){const select=form.elements.namedItem(item.code);if(!select.value)select.value='ADOPTED';}form.requestSubmit();}:null;}
-  for(const [key,value] of Object.entries(run.result.review_record?.decisions||{}))form.elements.namedItem(key).value=value;
+  if(submit){submit.textContent=choices?(pending.length?'提交选择并继续':'确认上述内容并继续'):bundle?'确认以上问题与前提，继续':'提交本次判断';submit.type=choices||bundle?'button':'submit';
+   submit.onclick=choices||bundle?()=>{
+    if(current?.busy)return;
+    const unanswered=pending.find(item=>!form.elements.namedItem(item.code)?.value);
+    if(unanswered){$('#network-condition-message').textContent='请先选择“'+unanswered.label+'”本次是否采用。';form.elements.namedItem(unanswered.code).focus();return;}
+    for(const item of sheet.items){const select=form.elements.namedItem(item.code);if(!select.value&&!item.requires_choice)select.value='ADOPTED';}
+    form.requestSubmit();
+   }:null;}
+  for(const [key,value] of Object.entries(run.result.review_record?.decisions||{})){const field=form.elements.namedItem(key);if(field)field.value=value;}
  }
  // A submitted decision can change without changing the source-sheet binding.
  for(const [key,value] of Object.entries(run.result.review_record?.decisions||{})){
@@ -175,7 +216,7 @@ function renderNetworkConditions(run){
  }
  if(run.result.review_scope==='SYNTHETIC_TEST_ONLY'&&!run.synthetic){
   $('#network-condition-message').textContent='此方法当前只登记合成示例的审核结果。真实研究可以查看条件计算和证据。';
- }else if(run.result.review_record)$('#network-condition-message').textContent='已保存本次选择；暂不确定的项目仍待确认，尚未执行识别。';
+ }else if(run.result.review_record)$('#network-condition-message').textContent=run.result.joint_entry?.pending_review?'已保留已完成问题的公式。暂不确定的条件只影响对应问题，可在这里继续选择。':'已保存本次选择；暂不确定的项目仍待确认，尚未执行识别。';
 }
 $('#network-condition-form').onsubmit=async event=>{
  event.preventDefault();
@@ -284,6 +325,38 @@ function jointCertificateHTML(c,problem=null){
  const fraction=x=>{if(!/^-?\d+(?:\/\d+)?$/.test(x))throw Error('Invalid rational');const [a,b]=x.split('/');return b?'\\frac{'+a+'}{'+b+'}':a;};
   const linear=terms=>terms.map(([v,symbol],i)=>{const negative=v.startsWith('-'),absolute=negative?v.slice(1):v;return (negative?'-':i?'+':'')+(absolute==='1'?'':fraction(absolute))+symbol;}).join('');
  try{
+  if(c.kind==='NETWORK_MEAN_OUTER_BOUND'){
+   if(c.status==='INCOMPATIBLE')return '<p>已列条件没有共同解，未生成效果区间。</p>';
+   return math('\\theta\\in ['+fraction(c.lower)+','+fraction(c.upper)+']')+
+    '<p>这是当前已列条件能保证的范围。尚未确认是否还有其他限制，因此不声称上下界最紧。</p>'+
+    '<p class="muted">θ 对应原问题的目标；评价对象、权重和全部已采用的均值限制保持不变。</p>';
+  }
+  if(c.kind==='IV_SAMPLE_SYMBOLIC'){
+   const st=c.study,t=c.target;
+   const formula=t.kind==='LATE'?math('\\tau_C='+(t.treated===0?'-':'')+'\\frac{\\mathbb E[Y\\mid Z=1]-\\mathbb E[Y\\mid Z=0]}{\\mathbb E[D\\mid Z=1]-\\mathbb E[D\\mid Z=0]}'):
+    math('\\tau\\in[\\min_{q\\geq0,\\;\\mathbf1^Tq=1,\\;Aq=p}c^Tq,\\;\\max_{q\\geq0,\\;\\mathbf1^Tq=1,\\;Aq=p}c^Tq]');
+   return formula+'<p>Z：'+esc(st.instrument)+'；D：'+esc(st.treatment)+'；Y：'+esc(st.outcome)+'。</p><p>'+
+    (t.kind==='LATE'?'分母是总体参加率之差，须为正。':'p 是总体八格条件概率，q 是现有二元 IV 模型的潜在类型比例；A 与 c 保留在证书中。这里给出求界式，没有计算样本区间。')+
+    '</p><p>公式以本次采用的研究条件成立为前提。样本比例未代入；尚未检查未知总体概率的数值相容性。</p>';
+  }
+  if(c.kind==='OBSERVATIONAL_SAMPLE_SYMBOLIC'){
+   const a=c.target.first,b=c.target.second;
+   return math('\\tau=\\sum_{i\\in V}w_i\\left(\\mathbb E[Y_i^{obs}\\mid T_i='+a.own+',S_i='+a.exposure+',W]-\\mathbb E[Y_i^{obs}\\mid T_i='+b.own+',S_i='+b.exposure+',W]\\right)')+
+    '<p>V：'+esc(c.target.population.join('、'))+'；各对象等权。Y：'+esc(c.study.outcome)+'。</p><p>固定背景 W：'+esc(c.conditioning.definition)+
+    '。其余安排按这一背景下的实际采用规律平均。</p><p>总体规律保留为未知符号；正支持是本次采用的条件，没有用样本频率代替，也尚未计算估计值。</p>';
+  }
+  if(c.kind==='DAG_EVENT_CONTRAST'){
+   const values=x=>Object.entries(x).map(([n,v])=>esc(n)+' = '+esc(v)).join('，');
+   return math('\\Delta=F(x^{(1)},y^*)-F(x^{(0)},y^*)')+
+    '<p>两种安排下，同一个结果事件的概率之差。</p><table><tbody><tr><th>第一份安排</th><td>'+values(c.target.first)+
+    '</td></tr><tr><th>减去第二份安排</th><td>'+values(c.target.second)+'</td></tr><tr><th>两端的结果事件</th><td>'+values(c.target.event)+
+    '</td></tr></tbody></table><p>F 是下方数学库核验的干预分布公式，分别代入上述两份安排和结果事件。</p>'+jointCertificateHTML(c.distribution_certificate,c.native_problem);
+  }
+  if(c.kind==='POLICY_CHOICE_RANGE'){
+   return math('\\Delta\\in['+fraction(c.lower)+','+fraction(c.upper)+']')+
+    '<p>每份政策的均值均已核验。这里的范围来自尚未选定的方案比例；比例确定后，对应的政策效果是一个确定值。</p>'+
+    '<table><thead><tr><th>政策</th><th>平均结果</th><th>选择比例</th></tr></thead><tbody>'+c.components.map((x,i)=>'<tr><td>'+esc(Object.entries(x.assignment).map(([k,v])=>k+'='+v).join('，'))+'</td><td>'+esc(x.mean)+'</td><td>'+esc(x.bounds.join(' 至 '))+'</td></tr>').join('')+'</tbody></table>';
+  }
   if(c.version==='symbolic-mean-joint-1')return SymbolicBounds.html(c,problem);
   if(c.kind==='DAG_SINGLE_SOURCE'){
    if(c.native.nonidentification_proved)return '<p>在本题声明的因果图和总体资料下，已核验存在不能唯一确定该干预分布的见证。这是本图下的结论，不是程序未找到入口。</p>';
@@ -310,7 +383,7 @@ function jointCertificateHTML(c,problem=null){
   }
   if(c.kind==='EXISTING_NETWORK_POLICY'){
    const r=c.native_outcome.result,parts=r.components||[r];
-   const origin='<details><summary>查看识别库原始公式</summary><pre>'+esc(c.identified_functional)+'</pre></details>';
+   const origin=(c.information_basis?'<p>公式针对本题记录的变量。文件中的数值仍是样本记录，效果大小需在估计时计算。</p>':'')+'<details><summary>查看识别库原始公式</summary><pre>'+esc(c.identified_functional)+'</pre></details>';
    if(c.native_outcome.route==='R2_MEAN_SIGNATURE'){
     const terms=r.policy_node_classes.map(([node,a,s],i)=>[r.node_weights[i],'\\,\\mathbb E[Y_{'+(r.study.node_order.indexOf(node)+1)+'}^{\\rm obs}\\mid T_{'+(r.study.node_order.indexOf(node)+1)+'}='+a+',S_{'+(r.study.node_order.indexOf(node)+1)+'}='+s+',W]']);
     return math('\\theta='+linear(terms))+'<p>θ 是本题政策的平均结果；Tᵢ 是本人状态，Sᵢ 是原文定义的同伴状态，W 是固定背景。各项取自原证书的目标签名及权重。</p><p>'+r.study.node_order.map((n,i)=>(i+1)+'：'+esc(n)).join('；')+'。</p>'+origin;
@@ -352,25 +425,36 @@ function sourceReadingDiagnosisHTML(entry){
  if((entry.failure_details||[]).some(x=>x.kind==='MODEL_OUTPUT_CONTRACT'))return '<p class="reading-diagnostics">模型的读取或复核答复格式仍有问题，后台重试未能解决。本次尚未完成识别，不需要因此补写研究条件。具体错误保存在下方记录中。</p>';
  return '';
 }
+function conditionChoicesHTML(report){
+ const labels={ADOPTED:'本次确认采用',DECLINED:'本次不采用',UNSURE:'本次暂不确定'};
+ return (report.condition_review?.items||[]).filter(x=>x.requires_choice&&labels[report.review_record?.decisions?.[x.code]]).map(x=>{
+  const scopes=(x.required_scopes||[x.required_scope]).filter(Boolean);
+  return '<li><b>'+esc(x.label)+'</b>（'+esc(labels[report.review_record.decisions[x.code]])+'）<p>'+esc(x.explanation)+'</p>'+
+   scopes.map(s=>'<p class="muted">'+esc((s.target_indices?'第 '+s.target_indices.map(i=>i+1).join('、')+' 问；':'')+(s.population||((s.nodes||[]).length+(s.assignment_scope==='DECLARED_VARIABLE_CAUSAL_MODEL'?' 个变量：':' 个对象：')+(s.nodes||[]).join('、')))+'；'+[s.outcome,s.period].filter(Boolean).join('；'))+'</p>').join('')+'</li>';
+ }).join('');
+}
 function directAnswerHTML(report,receipt){
  if(report.joint_entry?.operation==='NETWORK_LOCAL_BUNDLE'){
-  const e=report.joint_entry,s=e.reading,labels={POINT:'可点识别',READY:'等待确认研究前提',NEEDS_INPUT:'需要补充信息',UNSUPPORTED:'当前方法尚不能处理本问',READING_RECHECK_REQUIRED:'本问读取尚未通过复核',RECHECK_REQUIRED:'本问结果需要重新核对'};
+  const e=report.joint_entry,s=e.reading,labels={POINT:'可点识别',READY:'等待确认研究前提',REVIEW_REQUIRED:'本问的研究前提尚未确认',NEEDS_INPUT:'需要补充信息',UNSUPPORTED:'当前方法尚不能处理本问',READING_RECHECK_REQUIRED:'本问读取尚未通过复核',RECHECK_REQUIRED:'本问结果需要重新核对'};
   const parts=(e.parts||[]).map((p,i)=>{
    const t=p.target,terms=p.summary?.constituent_arms;
-   return '<section class="local-target"><h4>问题 '+(i+1)+'：'+esc(p.question)+'</h4><p><b>'+esc(labels[p.state]||'本问尚未完成')+'</b></p>'+
+   return '<section class="local-target"><h4>问题 '+(i+1)+'：'+esc(p.question)+'</h4><p><b>'+esc(e.reason_code==='REVIEW_PREMISE_DECLINED'?'此路线已停止':labels[p.state]||'本问尚未完成')+'</b></p>'+
     (Object.keys(t.weights||{}).length?'<p>评价对象与权重：'+Object.entries(t.weights).map(([n,w])=>esc(n)+' '+esc(w)).join('；')+'。</p>':'')+
     (terms&&p.independent_replay?'<h4>识别公式</h4>'+linearArmMathHTML(terms,t.kind)+'<p>本问证书已独立核验。其他对象仍保留在完整关系网中。</p>':'')+
+    (p.outcome?'<p>结果指标：'+esc(p.outcome.outcome)+'。</p>':'')+
+    (p.information_basis?'<p>上式给出总体观测分布中的识别关系；本次文件仍是有限样本，尚未代入估计数值。</p>':'')+
     (p.message?'<p>'+esc(p.message)+'</p>':'')+'</section>';
   }).join('');
   const adopted=(s?.conditions||[]).filter(c=>c.status==='ADOPTED'&&report.review_record?.decisions[c.code]==='ADOPTED');
+  const chosen=conditionChoicesHTML(report);
   const infoLabels={NODE_ARM_MEANS:'逐对象、本人和同伴状态的总体均值',NODE_FULL_LAW:'每个对象的结果与完整处理安排的总体分布',FULL_JOINT_LAW:'所有对象的结果与完整处理安排的联合总体分布',FINITE_SAMPLE:'有限样本记录',OTHER:'其他资料',UNKNOWN:'资料形式尚不明确'};
   const info=(s?.information||[]).map(c=>esc(infoLabels[c.value.operator]||c.value.operator)+'（'+c.value.outcome_nodes.length+' 个结果对象）').join('；');
   const verified=(e.parts||[]).filter(p=>p.state==='POINT'&&p.independent_replay).length;
   const overview=verified&&verified<(e.parts||[]).length?'<p class="bundle-summary">'+verified+' 个问题已得到公式，其余问题的停止原因分别列在下面。已完成的结果会保留；整组完成后才交付估计查询。</p>':'';
   return '<section><h3>'+esc(e.message)+'</h3>'+sourceReadingDiagnosisHTML(e)+overview+(info?'<p><b>读取到的资料：</b>'+info+'</p>':'')+parts+
-   (adopted.length?'<details><summary>本次采用的前提与适用范围</summary><ul>'+adopted.map(c=>'<li>'+esc(c.statement)+'（'+esc(c.covered_nodes.join('、'))+'）</li>').join('')+'</ul></details>':'')+
+   (adopted.length||chosen?'<details><summary>本次前提的选择与适用范围</summary><ul>'+adopted.map(c=>'<li>'+esc(c.statement)+'（'+esc(c.covered_nodes.join('、'))+'）</li>').join('')+chosen+'</ul></details>':'')+
    '<details><summary>各问来源、公式和证书</summary><pre>'+esc(JSON.stringify(e,null,2))+'</pre></details><p class="muted">'+
-   (report.estimation_handoff_allowed&&receipt?.state==='QUEUED'&&receipt?.mode==='ESTIMATE_POINT_BUNDLE'
+   (report.estimation_handoff_allowed&&['QUEUED','RECEIVED'].includes(receipt?.state)&&receipt?.mode==='ESTIMATE_POINT_BUNDLE'
     ?'已登记 '+esc(receipt.target_count)+' 个问题、'+esc(receipt.query_count)+' 项总体均值查询。各问分别保留系数和证书；尚未运行样本估计器。'
     :'各问分别核验，当前未向估计端交付查询。')+'</p></section>';
  }
@@ -382,14 +466,17 @@ function directAnswerHTML(report,receipt){
   const target=s?.dag_target?.value||s?.network_target?.value||s?.target?.value||(s?.problem?{description:s.problem.target_description}:null);
   const observed=entry.operation==='NETWORK_OBSERVATIONAL_EFFECTS';
   const observedTarget=observed?(report.condition_review?.items||[]).find(x=>x.code==='target')?.quote:'';
-   const note=entry.operation==='DAG_SINGLE_SOURCE'?'一般ID方法按本题的单变量干预及完整因果图检查。':entry.operation==='BINARY_IV_SOURCE'?'结果针对本题的人群、实际处理两端及采用的工具变量条件。':entry.operation==='DAG_JOINT_ID'?'这是同一次联合干预的分布公式，没有把多个单变量结果拼接。':c?.kind==='EXISTING_NETWORK_POLICY_COMPOSITION'?'公式按原题的政策分量、相减方向及概率加权。':c?.kind==='EXISTING_NETWORK_POLICY'?'这是按原题完整方案和评价权重核验的政策均值。':observed?'公式保留本题比较两端及原文指定的平均方式。':'界限针对本次列明的全部均值及线性限制；已保留不直接出现在目标里的约束。';
+   const note=entry.operation==='DAG_EVENT_CONTRAST'?'保留同一个因果图、事件及研究条件，分别代入两份完整安排，再按原问方向相减。':entry.operation==='DAG_SINGLE_SOURCE'?'一般ID方法按本题的单变量干预及完整因果图检查。':entry.operation==='BINARY_IV_SOURCE'?'结果针对本题的人群、实际处理两端及采用的工具变量条件。':entry.operation==='DAG_JOINT_ID'?'这是同一次联合干预的分布公式，没有把多个单变量结果拼接。':c?.kind==='EXISTING_NETWORK_POLICY_COMPOSITION'?'公式按原题的政策分量、相减方向及概率加权。':c?.kind==='EXISTING_NETWORK_POLICY'?'这是按原题完整方案和评价权重核验的政策均值。':observed?'公式保留本题比较两端及原文指定的平均方式。':'界限针对本次列明的全部均值及线性限制；已保留不直接出现在目标里的约束。';
   const decisionLabel=code=>({ADOPTED:'本次确认采用',DECLINED:'本次不采用',UNSURE:'本次暂不确定'}[report.review_record?.decisions?.[code]]);
-  const conditions=observed?(report.condition_review?.items||[]).filter(x=>x.code!=='target').map(x=>'<li>'+esc(x.quote)+(decisionLabel(x.code)?'（'+esc(decisionLabel(x.code))+'）':'')+'</li>').join(''):(s?.conditions||[]).filter(x=>x.status!=='UNKNOWN').map(x=>'<li>'+esc(x.statement)+'（'+esc(decisionLabel(x.code)||{ADOPTED:'原文采用',NOT_ADOPTED:'原文不采用',UNDECIDED:'尚未决定',CONTRADICTED:'冲突'}[x.status]||x.status)+'）</li>').join('');
+  const choices=conditionChoicesHTML(report);
+  const choiceCodes=new Set((report.condition_review?.items||[]).filter(x=>x.requires_choice&&report.review_record?.decisions?.[x.code]).map(x=>x.code));
+  const conditions=(observed?(report.condition_review?.items||[]).filter(x=>x.code!=='target'&&!choiceCodes.has(x.code)).map(x=>'<li>'+esc(x.quote)+(decisionLabel(x.code)?'（'+esc(decisionLabel(x.code))+'）':'')+'</li>').join(''):(s?.conditions||[]).filter(x=>x.status!=='UNKNOWN'&&!choiceCodes.has(x.code)).map(x=>'<li>'+esc(x.statement)+'（'+esc(decisionLabel(x.code)||{ADOPTED:'原文采用',NOT_ADOPTED:'原文不采用',UNDECIDED:'尚未决定',CONTRADICTED:'冲突'}[x.status]||x.status)+'）</li>').join(''))+choices;
   const constraints=[...(s?.constraints||[]),...(s?.mean_orders||[])].map(x=>'<li>'+esc(x.description)+'（'+esc({ADOPTED:'采用',NOT_ADOPTED:'不采用',UNDECIDED:'尚未决定'}[x.status]||x.status)+'）</li>').join('');
   const values=Object.entries(target?.intervention_values||{}).map(([k,v])=>esc(k)+'='+esc(v)).join('，');
   const diagnosis=sourceReadingDiagnosisHTML(entry);
-  return '<section><h3>'+esc(entry.reason_code==='REVIEW_PREMISE_DECLINED'?'本路线已停止':titles[entry.state]||entry.state)+'</h3><p>'+esc(entry.message)+'</p>'+ (target||observedTarget?'<p>'+esc(observedTarget||target.description||target.context)+'</p>':'')+
+  return '<section><h3>'+esc(entry.reason_code==='REVIEW_PREMISE_DECLINED'?'本路线已停止':c?.kind==='POLICY_CHOICE_RANGE'?'不同方案比例对应的结果范围':titles[entry.state]||entry.state)+'</h3><p>'+esc(entry.message)+'</p>'+ (target||observedTarget?'<p>'+esc(observedTarget||target.description||target.context)+'</p>':'')+
    diagnosis+sourceValue+
+   (entry.native_result?.population_evaluation?.state==='EVALUATED_POPULATION_FUNCTIONAL'?'<p><strong>代入原文的总体均值：'+esc(entry.native_result.population_evaluation.result)+'</strong>。这是总体公式的数值，不是样本估计。</p>':'')+
    (c&&report.independent_replay?jointCertificateHTML(c,entry.problem)+'<p>'+esc(note)+'证书核验通过。</p>':'')+
    (target?.period||s?.study?.value?.period?'<p>评价时期：'+esc(target?.period||s.study.value.period)+'。'+(values?'本题设定：'+values+'。':'')+'</p>':'')+
    (conditions||constraints?'<details><summary>本次采用与保留的条件</summary><ul>'+conditions+constraints+'</ul></details>':'')+
@@ -427,7 +514,8 @@ function directAnswerHTML(report,receipt){
   const designNote=design?.kind==='RANDOMIZED'?'<p>处理按原文所述规则随机分配，接受处理的概率为 '+esc(design.probability)+'。</p>':'';
   const native=entry.native_result?'<details><summary>数学执行与证书记录</summary><pre>'+esc(JSON.stringify(report.proof?.target_operation?{native_result:entry.native_result,target_operation:report.proof.target_operation}:entry.native_result,null,2))+'</pre></details>':'';
   return '<section><h3>'+esc(titles[entry.state]||entry.state)+'</h3>'+target+(certified?'':'<p>'+esc(entry.message)+'</p>')+formula+
-    (conditions?'<h4>本次条件</h4>'+designNote+'<ul>'+conditions+'</ul>':'')+
+    (certified&&a?.value!=null?'<p><strong>代入原文总体概率：'+esc(Array.isArray(a.value)?'['+a.value.join(', ')+']':a.value)+'</strong>。这是识别公式的数值，不是样本估计。</p>':'')+
+   (conditions?'<h4>本次条件</h4>'+designNote+'<ul>'+conditions+'</ul>':'')+
     '<details><summary>目标、来源与后台核对记录</summary><pre>'+esc(JSON.stringify({reading:entry.reading,audit:entry.audit,review:report.review_record},null,2))+'</pre></details>'+native+'</section>';
  }
  const method=report.proof?.method;
@@ -543,6 +631,7 @@ function renderRun(r){
  renderNetworkConditions(r);
  const goal=r.queries.find(q=>q.query_id===r.query_id)?.business_goal;
  $('#result').innerHTML=isDirectVerification(r.result)?directResultHTML(r.result,r.estimate_receipt):r.result?`${goal?`<p class="answer-goal"><b>你提出的问题</b><br>${esc(claim(goal))}</p>`:''}`+resultHTML(r.result,null,{questionsInForm:!$('#clarification').hidden}):'';
+ if(!r.busy&&!r.review_kind&&!r.error)window.ConditionComparisonUI?.attach($('#result'),{run_id:r.id},conditionResult(r.result));
  $('#request-point').hidden=!(r.stage==='RESULT' && r.result?.proof?.point_optional && !r.result?.clarification_questions?.length);
  $('#request-point').disabled=r.busy;
  $('#events').innerHTML=r.events.map(e=>`<li>${new Date(e.time*1000).toLocaleTimeString()} · ${esc(e.message)}</li>`).join('');
@@ -647,6 +736,7 @@ function clarificationText(item,result){
  return raw;
 }
 function renderClarification(r){
+ $('#clarification h3').textContent='需要补充的信息';
  const scope=r.result?.scope_worksheet;
  if(scope&&!r.result.scope_choice){
   const panel=$('#clarification');panel.hidden=r.busy;
@@ -669,7 +759,17 @@ function renderClarification(r){
  if(r.result?.state==='NEEDS_INPUT'&&stopExplanation(r.result).kind!=='reading')items.push(...(r.result.clarification_questions||[]).map(x=>clarificationText(x,r.result)));
  $('#clarification').hidden=r.busy||!items.length;
  const quotes=[...new Set((r.user_question?.items||[]).flatMap(x=>x.source_texts||[]))];
- $('#clarification-questions').innerHTML=(r.user_question?.message?`<p>${esc(r.user_question.message)}</p>`:'')+'<ul>'+[...new Set(items)].map(q=>`<li>${esc(q)}</li>`).join('')+'</ul>'+ (quotes.length?`<div class="clarification-source"><b>需要说明的原文</b>${quotes.map(q=>`<blockquote>${esc(q)}</blockquote>`).join('')}</div>`:'')+'<p class="muted">提交后重新检查。暂时无法补充时，可保留当前结果，之后再继续。</p>';
+ const entry=r.result?.joint_entry,diagnostics=entry?.input_diagnostics||entry?.gap_reviews?.at(-1)?.findings||[];
+ const science=new Set(diagnostics.filter(x=>/(^|\.)conditions(\.|$)/.test(x.field||'')&&x.question).map(x=>clarificationText(x.question,r.result)));
+ const unique=[...new Set(items)],decisions=unique.filter(x=>science.has(x)),facts=unique.filter(x=>!science.has(x));
+ const list=xs=>'<ul>'+xs.map(q=>`<li>${esc(q)}</li>`).join('')+'</ul>';
+ if(decisions.length)$('#clarification h3').textContent=facts.length?'请核对以下内容':'需要决定的研究前提';
+ const questionsHTML=decisions.length?(facts.length?'<h4>需要补充的信息</h4>'+list(facts):'')+
+   (facts.length?'<h4>需要决定的研究前提</h4>':'')+'<p>以下前提需要你决定是否用于本次分析。可以采用、不采用或暂不决定，系统不会默认采用。</p>'+list(decisions):
+   (r.user_question?.message?`<p>${esc(r.user_question.message)}</p>`:'')+list(unique);
+ const limitations=entry?.input_limitations||[];
+ const limitHTML=limitations.length?'<aside class="clarification-source"><b>本入口另有以下限制</b>'+limitations.map(x=>`<p>${esc(x.message)}</p>`).join('')+'</aside>':'';
+ $('#clarification-questions').innerHTML=questionsHTML+limitHTML+(quotes.length?`<div class="clarification-source"><b>需要说明的原文</b>${quotes.map(q=>`<blockquote>${esc(q)}</blockquote>`).join('')}</div>`:'')+'<p class="muted">提交后继续检查。暂时无法回答时，可以保留当前结果。</p>';
  const proof=r.result?.proof;
  if(items.length && proof?.binder==='source-grounded-contrast/1' && proof.alternative_joint_probabilities?.['逐人独立'] && proof.alternative_joint_probabilities?.['同签']){
   const choices=document.createElement('div');

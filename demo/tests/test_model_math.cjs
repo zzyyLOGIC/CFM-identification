@@ -39,3 +39,22 @@ test('ordinary statuses, URLs, unmatched brackets and originals are not silently
  const source='(1/2){μ_甲(1)-μ_甲(0)}+(1/3){μ_乙(1)-μ_乙(0)}';
  assert.match(render(source),/<mfrac>/);assert.equal(source,'(1/2){μ_甲(1)-μ_甲(0)}+(1/3){μ_乙(1)-μ_乙(0)}');
 });
+
+test('English words remain prose around bare formulas, sentences and decimals',()=>{
+ const raw="Let μ_i(a,k) be tank i's population mean. The target is Δ = (1/3) Σ_i [μ_i(1,2) − μ_i(0,0)]. The bounds are 0.2 ≤ Δ ≤ 1 and both endpoints are attainable.";
+ const h=render(raw);
+ const prose=h.replace(/<span class="model-math[\s\S]*?<\/math><\/span><\/span>/g,'[math]');
+ for(const phrase of ['Let '," be tank i&#39;s population mean. The target is ",'. The bounds are ',' and both endpoints are attainable.'])assert.ok(prose.includes(phrase),phrase);
+ assert.match(h,/<msub>/);assert.match(h,/<mfrac>/);assert.match(h,/0\.2/);
+ assert.match(h,/<mo>−<\/mo>/);assert.match(h,/≤/);
+ assert.equal(raw,"Let μ_i(a,k) be tank i's population mean. The target is Δ = (1/3) Σ_i [μ_i(1,2) − μ_i(0,0)]. The bounds are 0.2 ≤ Δ ≤ 1 and both endpoints are attainable.");
+});
+
+test('undelimited TeX does not swallow following English prose',()=>{
+ const h=render(String.raw`Use \tau = E[Y\mid T=1]-E[Y\mid T=0] for the comparison. Then \mu_i = 0.25 is a mean.`);
+ assert.match(h,/^Use <span class="model-math"/);
+ assert.match(h,/ for the comparison\. Then /);
+ assert.match(h,/ is a mean\.$/);
+ assert.equal((h.match(/<math /g)||[]).length,2);
+ assert.match(render('Use Pr(Y=1) and do(X=1) here.'),/ and /);
+});

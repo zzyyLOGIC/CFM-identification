@@ -27,6 +27,8 @@ class Server(ThreadingHTTPServer):
 
 def make_server(engine, port=8770):
     sessions={};session_lock=threading.Lock()
+    from .condition_comparisons import ConditionComparisonService
+    conditions = ConditionComparisonService(engine)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass  # Never log query strings, uploads or keys.
         def identity(self,create=False):
@@ -62,6 +64,9 @@ def make_server(engine, port=8770):
                 if path=='/':return self.send(200,(PUBLIC/'index.html').read_bytes(),'text/html; charset=utf-8')
                 if path=='/math-library':return self.send(200,(PUBLIC/'math-library.html').read_bytes(),'text/html; charset=utf-8')
                 if path=='/math-library.js':return self.send(200,(PUBLIC/'math-library.js').read_bytes(),'text/javascript; charset=utf-8')
+                if path in ('/condition-comparison.js','/condition-catalog.js','/condition-values.js','/condition-comparison.css'):
+                    mime='text/css' if path.endswith('.css') else 'text/javascript'
+                    return self.send(200,(PUBLIC/path[1:]).read_bytes(),mime+'; charset=utf-8')
                 if path in ('/app.js','/input-files.js','/model-math.js','/symbolic-bounds.js','/vendor/katex/katex.min.js','/style.css','/favicon.svg'):
                     mime={'/input-files.js':'text/javascript','/app.js':'text/javascript','/model-math.js':'text/javascript','/symbolic-bounds.js':'text/javascript','/vendor/katex/katex.min.js':'text/javascript','/style.css':'text/css','/favicon.svg':'image/svg+xml'}[path]
                     return self.send(200,(PUBLIC/path[1:]).read_bytes(),mime+'; charset=utf-8')
@@ -85,6 +90,8 @@ def make_server(engine, port=8770):
                     source,name=selected_file(PROJECT_ROOT,example,query.get('role',[''])[0])
                     return self.send(200,source.read_bytes(),'text/csv; charset=utf-8',download=name)
                 if path=='/api/run':return self.send(200,engine.view(owner,parse_qs(parsed.query)['id'][0]))
+                if path=='/api/conditions/download':
+                    return self.send(200,conditions.download(owner,parse_qs(parsed.query)['id'][0]),download='condition-comparison.json')
                 if path=='/api/download':
                     args=parse_qs(parsed.query);run=engine.get(owner,args['id'][0]);name=args['name'][0]
                     if name not in run.artifacts:raise ValueError('ARTIFACT_NOT_FOUND')
@@ -119,6 +126,15 @@ def make_server(engine, port=8770):
                         msg='请填写完整的列对应、变量说明和结果类型。' if isinstance(exc,ValidationError) else str(exc)[:500]
                         return self.send(400,{'error':msg})
                 if self.path=='/api/start':return self.send(202,{'id':engine.start(owner,value)})
+                if self.path in ('/api/conditions/prepare','/api/conditions/compare','/api/conditions/values'):
+                    operation={'/api/conditions/prepare':conditions.prepare,
+                               '/api/conditions/compare':conditions.calculate,
+                               '/api/conditions/values':conditions.calculate_values}[self.path]
+                    try:
+                        return self.send(200,operation(owner,value))
+                    except (ValueError,TypeError,KeyError,ArithmeticError,NotImplementedError) as exc:
+                        message=str(exc) if isinstance(exc,ValueError) else '对照未完成，请核对所选条件和原分析。'
+                        return self.send(400,{'error':message})
                 if self.path=='/api/library-reading':
                     from .library_reading import start
                     return self.send(202,{'id':start(engine,owner,value)})

@@ -75,6 +75,11 @@ def differences(value, scope):
         if scope['nature'] != 'POPULATION': errors.append('总体算子被用于非总体来源')
     if operator == 'FINITE_SAMPLE' and scope['nature'] != 'FINITE_SAMPLE':
         errors.append('样本算子与来源性质不同')
+    observation=value.get('observation') or {}
+    if observation.get('complete_assignment_recorded') is True and scope['treatments']!='FULL_ASSIGNMENT':
+        errors.append('样本完整处理名单与来源不一致')
+    if observation.get('outcomes_with_assignment') is True and scope['statistic']!='RECORDS':
+        errors.append('共同观测声明需要逐条记录，汇总均值不能替代')
     if set(value['outcome_nodes']) != set(scope['outcome_nodes']): errors.append('结果对象覆盖')
     return errors
 

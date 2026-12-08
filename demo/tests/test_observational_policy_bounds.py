@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from cfm_id import joint_natural_entry as workflow
 from cfm_id.joint_query_exchange import packet,check_packet,evaluate
-from test_network_existing_entry import fixture,prepared
+from demo.tests.policy_fixtures import fixture,prepared
 
 
 def bounded(contrast=True):
@@ -399,6 +399,8 @@ def test_homepage_count_policy_delivers_station_queries_to_estimate():
         policy_information='FULL_ASSIGNMENT_INFORMATION').items()}
     scope.update(binding=route.binding(case),scientific_approval=False)
     audit=prepared(case,s)['joint_entry']['audit']
+    from demo.tests.joint_fixtures import complete_network_audit
+    audit.update(complete_network_audit(evidence, evidence[0]['quote']))
     audit.update(information_scope_version=information_scope_audit.VERSION,information_scopes=[
         dict(field='information',nature='POPULATION',statistic='MEANS',results='SEPARATE_OUTCOMES',
              treatments='FULL_ASSIGNMENT',outcome_nodes=['A','B'],evidence=evidence)])

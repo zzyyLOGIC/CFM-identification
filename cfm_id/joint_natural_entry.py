@@ -7,6 +7,8 @@ from cfm_id_llm import joint_reading as reader
 from cfm_id_llm.compact_study import digest
 from . import dag_joint, finite_mean_joint
 from .population_ate_entry import check_review
+from . import condition_decisions
+from . import network_mean_outer_entry as mean_outer
 
 VERSION='joint-natural-entry/1'
 LABELS={
@@ -58,6 +60,17 @@ def base(report,case,reading=None,audit=None):
     r.update(decision='WITHHELD',estimation_handoff_allowed=False,production_admission=False,
         scientific_approval=False,independent_replay=False,backend_called=False)
     r['joint_entry']=dict(version=VERSION,case_sha256=digest(case),reading=reading,audit=audit)
+    if condition_decisions.enabled(report.get('joint_entry',{})):
+        r['joint_entry']['condition_confirmation_version']=condition_decisions.VERSION
+    if 'condition_scope_version' in report.get('joint_entry',{}):
+        r['joint_entry']['condition_scope_version']=report['joint_entry']['condition_scope_version']
+    if condition_decisions.UNIT_CHOICE_FLAG in report.get('joint_entry',{}):
+        r['joint_entry'][condition_decisions.UNIT_CHOICE_FLAG]=report['joint_entry'][condition_decisions.UNIT_CHOICE_FLAG]
+    from .source_condition_choices import FLAG
+    if FLAG in report.get('joint_entry',{}):
+        r['joint_entry'][FLAG]=report['joint_entry'][FLAG]
+    if mean_outer.FLAG in report.get('joint_entry',{}):
+        r['joint_entry'][mean_outer.FLAG]=report['joint_entry'][mean_outer.FLAG]
     return r
 
 
@@ -67,6 +80,17 @@ def stop(r,state,reason,message,questions=None):
     # finding in the audit, but ask the identical question only once.
     r['clarification_questions']=list(dict.fromkeys(questions or []))
     return r
+
+
+def directed_network_stop(r,network):
+    """A declared directed graph is a support boundary, not a missing fact."""
+    if network.get('undirected') is not False:return None
+    r['joint_entry']['input_diagnostics']=[dict(field='network',
+        cause='INFORMATION_NOT_SUPPORTED',
+        reason='材料已明确关系有方向；当前网络方法仅接入无向关系，未删除方向或要求改写关系。',
+        question=None)]
+    return stop(r,'UNSUPPORTED','DIRECTED_NETWORK_NOT_CONNECTED',
+        '已读到关系有方向。当前这条网络入口尚未接入有向关系；没有把它改成双方关系，也无需重复确认已说明的方向。这不是该因果问题不可识别的证明。')
 
 
 def record_review_decisions(r,review):
@@ -95,15 +119,79 @@ def active_graph_restrictions(s):
     return [c for c in [*s.get('constraints',[]),*s.get('mean_orders',[]),*given] if c['status']!='NOT_ADOPTED']
 
 
+def required_source_conditions(s):
+    """The same method requirements for admission and early stopping."""
+    family=s['family']['value']
+    required=list(DAG_REQUIRED if family=='DAG_JOINT' else NET_REQUIRED)
+    if family=='DAG_JOINT':
+        unit=next((c for c in s['conditions'] if c['code']=='no_between_unit_interference'),None)
+        if unit is not None and (unit['status']!='UNKNOWN' or unit['evidence']):
+            required.append('no_between_unit_interference')
+    elif family=='NETWORK_JOINT_MEANS':
+        if ((s.get('design') or {}).get('value') or {}).get('kind')=='two_stage_quota_mixture_binary_v2_7':
+            required.append('first_stage_exclusion')
+        if any(c['code']=='finite_first_moments' for c in s['conditions']):
+            required.append('finite_first_moments')
+    return required
+
+
+def audited_premise_stop(case,r):
+    """An audited refusal can stop a route, never approve unresolved fields.
+
+    The ordinary prepare loop calls this only after schema/citation checks and
+    the independent audit, with no READING_ERROR remaining. An ambiguous
+    unrelated table definition does not justify asking a question for a method
+    whose required premise the user already rejected.
+    """
+    record=r['joint_entry'];s=record['reading'];a=record['audit']
+    findings={x['field']:x for x in a['findings']}
+    matched=lambda field:findings.get(field,{}).get('verdict')=='MATCH'
+    family=s['family']['value']
+    if not matched('family') or family not in ('DAG_JOINT','NETWORK_JOINT_MEANS'):return None
+    # Prefer the actual unsupported source statement over the derived fact
+    # that a means-only model is incomplete. The remaining inventory already
+    # denotes restrictions this route cannot express; it is not data notes.
+    extra=[deepcopy(c) for i,c in enumerate(s['remaining'])
+           if c['status'] in ('ADOPTED','CONTRADICTED') and c['evidence'] and matched('remaining.'+str(i))]
+    if extra:
+        record['operation']='DAG_JOINT_ID' if family=='DAG_JOINT' else 'FINITE_MEAN_JOINT'
+        record['unhandled_declarations']=extra
+        return stop(r,'UNSUPPORTED','UNEXPRESSED_ADDITIONAL_RESTRICTION',
+            '材料还包含：'+'；'.join(c['statement'] for c in extra)+
+            '。当前方法尚未连同这些信息一起核验，未忽略它们继续计算；这不是已证明不可识别。')
+    required=required_source_conditions(s);rejected=[]
+    for i,c in enumerate(s['conditions']):
+        if c['code'] not in required or c['status'] not in ('NOT_ADOPTED','CONTRADICTED'):continue
+        if not c['evidence'] or not matched('conditions.'+str(i)):continue
+        if c['code']=='first_stage_exclusion' and not matched('design'):continue
+        rejected.append(deepcopy(c))
+    if not rejected:return None
+    record['operation']='DAG_JOINT_ID' if family=='DAG_JOINT' else 'FINITE_MEAN_JOINT'
+    record['audited_stopping_conditions']=rejected
+    return stop(r,'UNSUPPORTED','REQUIRED_PREMISE_NOT_ADOPTED',
+        '材料已明确不采用或否定本路线需要的前提：'+'；'.join(LABELS[c['code']] for c in rejected)+
+        '。本路线停止，未替换假设；这不是任何方法下都不可识别的证明。')
+
+
 def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None,diagnose_stop=None):
+    report=deepcopy(report)
+    report.setdefault('joint_entry',{})['condition_confirmation_version']=condition_decisions.VERSION
+    report['joint_entry'][condition_decisions.UNIT_CHOICE_FLAG]=condition_decisions.UNIT_CHOICE_VERSION
+    report['joint_entry'][mean_outer.FLAG]=mean_outer.VERSION
     source_reader=reader_module or reader
     planner=planner or plan
+    if diagnose_stop is None and source_reader is reader and planner is plan:
+        diagnose_stop=audited_premise_stop
     feedback=None; attempts=[];audit_repairs=[];reading_repairs=[];gap_reviews=[];semantic_repairs=[]
+    field_repair=None
     for attempt in range(2):
         raw=None;semantic=None
         suffix='' if attempt==0 else '_retry1'
         try:
-            raw=call(source_reader.request(case,feedback),'joint_source_read'+suffix)
+            if field_repair is not None:
+                from cfm_id_llm.source_field_repair import apply as apply_field_repair
+                raw=apply_field_repair(field_repair,call(field_repair['request'],'joint_source_read'+suffix))
+            else:raw=call(source_reader.request(case,feedback),'joint_source_read'+suffix)
             inspect_current=getattr(source_reader,'inspect_current',source_reader.inspect)
             try:s=inspect_current(case,raw)
             except (ValueError,TypeError,KeyError) as exc:
@@ -160,11 +248,19 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
             errors=[x for x in a['findings'] if x['verdict']=='READING_ERROR']
             questions=[x['question'] for x in a['findings'] if x['verdict']=='NEEDS_CLARIFICATION']
             attempts.append(dict(reading=s,audit=a))
+            if field_repair is not None:
+                attempts[-1]['field_repair']=dict(binding=field_repair['binding'],paths=field_repair['paths'],
+                    unchanged_fields_preserved=True,independent_full_audit=True)
+            field_repair=None
             if hasattr(source_reader,'wire_normalizations'):
                 attempts[-1]['wire_normalizations']=source_reader.wire_normalizations(raw)
             if semantic is not None:
                 attempts[-1].update(original_audit=original_audit,condition_evidence=semantic)
-            if errors:feedback=errors;continue
+            if errors:
+                feedback=errors
+                from cfm_id_llm.source_field_repair import request as field_repair_request
+                field_repair=field_repair_request(case,source_reader,raw,errors)
+                continue
             # A source-audited unsupported restriction is already decisive for
             # stopping. Never approve a disputed field or run a solver here.
             # Keep unrelated questions in the audit rather than asking the user
@@ -179,12 +275,25 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                 from cfm_id_llm import source_gap_review
                 proposed={f['field']:dict(candidate=s,reason_code='AUDITOR_REQUESTED_CLARIFICATION',
                     audit_finding=f,proposed_questions=[f['question']]) for f in a['findings'] if f['verdict']=='NEEDS_CLARIFICATION'}
+                # Read-only planning can discover independent gaps such as an
+                # unknown treatment code. Collect them in this same question
+                # review, instead of waiting for another submission. No
+                # disputed candidate is approved or sent to a solver here.
+                preview=planner(case,base(report,case,s,a))
+                if preview['joint_entry'].get('state')=='NEEDS_INPUT':
+                    planned_gaps=(gap_resolver or proposed_gaps)(preview)
+                    for field,gap_item in planned_gaps.items():
+                        if not gap_item.get('declaration_stop'):
+                            proposed.setdefault(field,gap_item)
                 gap=source_gap_review.check(case,s,proposed,call(source_gap_review.request(case,s,proposed,
                     reading_contract=json.loads(request['user_prompt']).get('reading_contract')),'joint_audit_question_review'+suffix))
                 gap_reviews.append(gap)
                 if any(f['cause']=='READING_OMISSION' for f in gap['findings']):
+                    from cfm_id_llm.source_field_repair import gap_request
+                    field_repair=gap_request(case,source_reader,raw,gap['findings'])
                     feedback=dict(cause='READING_OR_AUDIT_ERROR',findings=gap['findings'],
-                        instruction='原文已明确该内容，重新完整读取并独立审核；不能将某次复核判断当证据，不向用户重复索要已提供条件。')
+                        instruction=('依据原文修正已定位字段，再完整独立复核。' if field_repair else '依据原文重新完整读取并独立审核。')+
+                        '不能将某次复核判断当证据，不向用户重复索要已提供条件；原文未说明仍保留未知。')
                     continue
                 questions=list(dict.fromkeys(f['question'] for f in gap['findings'] if f['question']))
                 if not questions:
@@ -208,8 +317,10 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                     gap_reviews.append(gap)
                     omissions=[x for x in gap['findings'] if x['cause']=='READING_OMISSION']
                     if omissions:
+                        from cfm_id_llm.source_field_repair import gap_request
+                        field_repair=gap_request(case,source_reader,raw,omissions)
                         feedback=dict(cause='READING_OMISSION',findings=omissions,
-                            instruction='只依据原文修复遗漏；重读完整候选后仍须重新独立复核，不能把本记录当审批。')
+                            instruction='只依据原文修复遗漏；修复后仍须完整独立复核，不能把本记录当审批。')
                         continue
                     r['clarification_questions']=list(dict.fromkeys(x['question'] for x in gap['findings'] if x['question']))
                     r['joint_entry']['input_diagnostics']=gap['findings']
@@ -229,6 +340,11 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
             return r
         except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
             feedback=str(exc)[:2000];attempts.append(dict(error=feedback,raw_reading=raw))
+            from cfm_id_llm.source_field_repair import contract_findings, request as field_repair_request
+            findings=contract_findings(exc,raw)
+            if findings:
+                feedback=findings
+                field_repair=field_repair_request(case,source_reader,raw,findings)
     r=stop(base(report,case),'READING_RECHECK_REQUIRED','SOURCE_AUDIT_FAILED',
         '后台读取仍有分歧，尚未执行识别；不需要为模型错误补写研究条件。')
     r['joint_entry']['attempts']=attempts
@@ -255,6 +371,11 @@ def known_information_stop(report):
     claim=s.get(key) if key else None
     value=(claim or {}).get('value') or {}
     if value.get('kind')!='FINITE_SAMPLE' and value.get('availability')!='FINITE_SAMPLE':return
+    if key=='information' and value.get('observation') is not None:
+        # This entry now distinguishes recorded-variable coverage from known
+        # population numbers. Let its planner report concrete measurement or
+        # premise gaps; "finite sample" alone is no longer a contract failure.
+        return
     e['input_diagnostics']=[dict(field=key,cause='INFORMATION_NOT_SUPPORTED',
         evidence=claim['evidence'],reason='原文及来源复核已确认只有有限样本；不是用户漏写，也不能转换成已知总体信息。',question=None)]
     stop(report,'UNSUPPORTED','FINITE_SAMPLE_CONTRACT_NOT_CONNECTED',
@@ -269,6 +390,7 @@ def proposed_gaps(report):
         'POPULATION_LAW_REQUIRED':['dag_information'],
         'JOINT_OBSERVATIONS_REQUIRED':['dag_information'],
         'TARGET_DATA_SCOPE_REQUIRED':['dag_information'],
+        'DAG_CONTRAST_COORDINATES_REQUIRED':['dag_target'],
         'EXACT_MEAN_INFORMATION_REQUIRED':['mean_information'],
         'BOUND_SCOPE_REQUIRED':['bounds'],
         'TARGET_PERIOD_REQUIRED':['network_target'],
@@ -312,24 +434,33 @@ def plan(case,r):
             'mean_information':'已有平均数来自样本还是总体，分别对应哪些使用情况？','bounds':'对结果或平均结果，材料给出了什么范围？'}
         return stop(r,'NEEDS_INPUT','MISSING_RESEARCH_FIELDS','材料中尚缺明确的研究信息。',
             [labels[k] for k in keys if s[k] is None or s[k]['value'] is None])
-    required=list(DAG_REQUIRED if family=='DAG_JOINT' else NET_REQUIRED)
-    if family=='DAG_JOINT' and len(s['dag_target']['value']['treatments'])==1:required.append('no_between_unit_interference')
-    if family=='NETWORK_JOINT_MEANS' and s['design']['value']['kind']=='two_stage_quota_mixture_binary_v2_7':required.append('first_stage_exclusion')
+    required=required_source_conditions(s)
+    outer=mean_outer.selected(record,s)
+    if outer:
+        required.remove(mean_outer.CODE)
+        record['bound_scope']=mean_outer.scope(s)
+    # A singleton intervention is also supported by the general variable-SCM
+    # ID implementation. Do not import the legacy unit-level reader's extra
+    # premise merely from the number of treatments. Explicit declarations
+    # still take the legacy path (including pending/declined decisions).
+    unit_premise=next((c for c in s['conditions'] if c['code']=='no_between_unit_interference'),None)
+    legacy_single=(family=='DAG_JOINT' and len(s['dag_target']['value']['treatments'])==1
+        and unit_premise is not None and (unit_premise['status']!='UNKNOWN' or bool(unit_premise['evidence'])))
     conditions={x['code']:x for x in s['conditions']}
     # Finite rational coordinate bounds already require finite means in this
     # native model. Preserve an explicit existence declaration in the source
     # audit and scientific review; it is not a new unexpressed restriction.
     # Absence does not invent a declaration. Rejection/uncertainty still takes
     # the normal premise gate, and unrelated extra restrictions still block.
-    if family=='NETWORK_JOINT_MEANS' and 'finite_first_moments' in conditions:
-        required.append('finite_first_moments')
     if not set(required)<=conditions.keys():raise ValueError('COMPLETE_JOINT_CONDITION_INVENTORY_REQUIRED')
     # Shared wire slots can explicitly preserve absence of a premise belonging
     # to another model. An uncited UNKNOWN is not an extra scientific claim.
     # Never discard a declared, declined, pending or contradicted condition.
-    unused=[c for c in s['conditions'] if c['code'] not in required and c['status']=='UNKNOWN' and not c['evidence']]
+    unused=[c for c in s['conditions'] if c['code'] not in required and c['status']=='UNKNOWN' and not c['evidence']
+            and not (outer and c['code']==mean_outer.CODE)]
     record['unneeded_unknown_slots']=[c['code'] for c in unused]
-    extra=[c for c in s['conditions'] if c['code'] not in required and c not in unused]+s['remaining']
+    extra=[c for c in s['conditions'] if c['code'] not in required and c not in unused
+           and not (outer and c['code']==mean_outer.CODE)]+s['remaining']
     restrictions=[*s['constraints'],*s.get('mean_orders',[])]
     if any(c['status'] in ('UNDECIDED','UNKNOWN') for c in [*extra,*restrictions]):
         pending=[c for c in [*extra,*restrictions] if c['status'] in ('UNDECIDED','UNKNOWN')]
@@ -346,7 +477,19 @@ def plan(case,r):
     if rejected:
         return stop(r,'UNSUPPORTED','REQUIRED_PREMISE_NOT_ADOPTED',
             '原文不采用或否定了本方法需要的前提：'+'；'.join(LABELS[c] for c in rejected)+'。已保留这个决定，没有替换假设。')
-    missing=[c for c in required if conditions[c]['status']!='ADOPTED']
+    # A sourced proposal is a decision for the researcher, not missing source
+    # information. Keep its UNDECIDED status in the audited reading and bind it
+    # to the ordinary scientific worksheet below. No solver runs until every
+    # required decision is explicitly ADOPTED by the current reviewer.
+    # UNKNOWN, uncited proposals and explicit refusals retain their old gates.
+    proposed=[c for c in required if conditions[c]['status']=='UNDECIDED'
+              and conditions[c].get('evidence') and conditions[c].get('statement','').strip()]
+    pending={}
+    if family in ('NETWORK_JOINT_MEANS','DAG_JOINT'):
+        for code in required:
+            choice=condition_decisions.proposal(record,code,[conditions[code]],condition_decisions.study_scope(s))
+            if choice:pending[code]=choice
+    missing=[c for c in required if conditions[c]['status']!='ADOPTED' and c not in proposed and c not in pending]
     if missing:
         return stop(r,'NEEDS_INPUT','SCIENTIFIC_PREMISES_NOT_DECLARED','请明确本研究是否采用以下前提；不采用或不确定都可以说明。',
             [LABELS[c]+'：这是否是本研究采用的前提？' for c in missing])
@@ -359,7 +502,7 @@ def plan(case,r):
                 '材料还给出了以下额外信息：'+'；'.join(c.get('description','') for c in active)+
                 '。当前图方法尚未联合核验这些信息，因此没有给出本题的可识别或不可识别结论。')
         t=s['dag_target']['value'];g=s['graph']['value'];info=s['dag_information']['value']
-        if t['query_kind']!='INTERVENTIONAL_DISTRIBUTION' or t['conditioned_on']:
+        if t['query_kind'] not in ('INTERVENTIONAL_DISTRIBUTION','CONTRAST') or t['conditioned_on']:
             return stop(r,'UNSUPPORTED','JOINT_TARGET_FUNCTIONAL_NOT_CONNECTED',
                 '当前入口核验联合干预后的分布；原问的条件筛选、均值或方案差值尚未接入，未把它改成另一个问题。')
         if not t['treatments'] or (len(t['treatments'])>1 and t['joint'] is not True):
@@ -375,9 +518,9 @@ def plan(case,r):
         # The legacy reader represents exactly one treatment, one outcome and
         # an exact population law. Other supported set/sample inputs belong to
         # the existing joint contract, including singleton intervention sets.
-        if len(t['treatments'])==1 and len(t['outcome'])==1 and info['kind']=='FULL_JOINT_POPULATION_LAW':
+        if legacy_single and t['query_kind']=='INTERVENTIONAL_DISTRIBUTION' and len(t['outcome'])==1 and info['kind']=='FULL_JOINT_POPULATION_LAW':
             from .dag_single_source_entry import plan_validated
-            return plan_validated(case,r)
+            return plan_validated(case,r,pending=pending)
         sample = info['kind']=='FINITE_SAMPLE'
         if sample and info.get('jointly_observed') is not True:
             if info.get('jointly_observed') is False:
@@ -399,12 +542,25 @@ def plan(case,r):
         if sample:
             problem.update(joint_observations=True,sample_size=info.get('sample_size'),output_kind='SYMBOLIC_FUNCTIONAL_ONLY')
         result=dag_joint.prepare(problem);record['operation']='DAG_JOINT_ID';description=t['context']+'；同时设定 '+', '.join(t['treatments'])+'；结果 '+', '.join(t['outcome'])
+        if t['query_kind']=='CONTRAST':
+            from .dag_event_contrast_entry import coordinates,OPERATION
+            try:target=coordinates(s)
+            except ValueError as error:
+                if str(error)=='DAG_CONTRAST_COORDINATES_REQUIRED':
+                    return stop(r,'NEEDS_INPUT',str(error),'还需明确两份安排和同一个结果事件。',
+                        ['请说明要比较的两份处理安排、相减方向，以及关注哪个结果事件的概率；若关注一般平均值，也请保留原问法。'])
+                return stop(r,'UNSUPPORTED',str(error),'比较中使用的取值不在已声明的变量编码内；没有替换编码。')
+            record['operation']=OPERATION
+            display=lambda values:'、'.join(name+'='+value for name,value in values.items())
+            description=t['context']+'；将 '+display(target['first'])+' 时的概率，减去 '+display(target['second'])+' 时的概率。两端均计算 '+display(target['event'])+' 的发生概率。'
     else:
         net=s['network']['value'];info=s['mean_information']['value'];bounds=s['bounds']['value']
         if not s['network_target']['value']['period'].strip():
             return stop(r,'NEEDS_INPUT','TARGET_PERIOD_REQUIRED','结果的评价时期尚未说明。',['这次要评价哪段时间的结果？'])
         if s['exposure']['value']['grouping'] in ('OTHER','UNKNOWN'):
             return stop(r,'UNSUPPORTED','EXPOSURE_NOT_EXPRESSED','同伴状态尚不能按现有规则明确计算；原定义已保留。')
+        boundary=directed_network_stop(r,net)
+        if boundary is not None:return boundary
         if net['complete'] is not True or net['undirected'] is not True:
             return stop(r,'NEEDS_INPUT','COMPLETE_UNDIRECTED_NETWORK_REQUIRED','请确认关系表的方向和覆盖范围。',
                 ['关系表是否列出了本次全部对象之间的无向关系？若有遗漏或有方向，请说明。'])
@@ -436,12 +592,13 @@ def plan(case,r):
                 raise
             return stop(r,'UNSUPPORTED',str(exc),'材料已保留，但当前完整转换不能继续：'+str(exc))
         if not replay_projection(s,reader.sources(case),problem,projection):raise ValueError('NETWORK_PROJECTION_REPLAY_FAILED')
-        record['projection']=projection;record['operation']='FINITE_MEAN_JOINT'
+        record['projection']=projection;record['operation']=mean_outer.OPERATION if outer else 'FINITE_MEAN_JOINT'
         result=finite_mean_joint.prepare(problem);description=s['network_target']['value']['description']
     record['problem']=problem
     if result['state']!='REVIEW_REQUIRED':
         return stop(r,result['state'],result['reason_code'],'当前完整材料尚不满足该方法的要求：'+str(result['reason_code']))
     items=[dict(code='target',label='确认这次要回答的问题',quote=description)]
+    if outer:items.append(mean_outer.review_item())
     if family=='DAG_JOINT' and sample:
         items.append(dict(code='observed_data_scope',label='共同记录的变量与公式用途',
             quote='现有材料是有限样本，共同记录 '+', '.join(info['variables'])+'。仅输出目标观测分布的符号公式；不把样本当已知总体，不保证样本估计准确。'))
@@ -450,8 +607,10 @@ def plan(case,r):
         for i,c in enumerate(s['constraints']) if c['status']=='ADOPTED')
     items.extend(dict(code='mean_order_'+str(i),label='本次采用的平均结果顺序',quote=c['description'])
         for i,c in enumerate(s.get('mean_orders',[])) if c['status']=='ADOPTED')
+    items=condition_decisions.replace_items(items,pending)
     sheet=dict(kind='joint_natural',items=items,case_sha256=digest(case),reading_binding=reader.binding(case,s),
         problem_sha256=sha(problem),draft_sha256=r['draft_sha256'])
+    if condition_decisions.enabled(record):sheet['decision_format']=condition_decisions.VERSION
     sheet['binding']=digest([sheet.copy(),record['audit']])
     r['condition_review']=sheet
     return stop(r,'REVIEW_REQUIRED',None,'原文与字段已核对。请确认本次问题和材料中采用的科学前提。')
@@ -490,18 +649,39 @@ def complete(case,report,review):
     if r.get('condition_review')!=report.get('condition_review') or record.get('problem')!=entry.get('problem'):
         raise ValueError('JOINT_PROBLEM_OR_REVIEW_CHANGED')
     if record_review_decisions(r,review):return r
-    op=record['operation'];problem=record['problem'];module=dag_joint if op=='DAG_JOINT_ID' else finite_mean_joint
+    op=record['operation'];problem=record['problem'];is_dag=op in ('DAG_JOINT_ID','DAG_EVENT_CONTRAST');module=dag_joint if is_dag else finite_mean_joint
     native=module.submit(problem,dict(version=problem['version'],problem_sha256=sha(problem),authority=review['authority'],
-        reviewer='homepage researcher',evidence='source-bound reading audit and explicit current user scientific confirmation',
-        decisions={k:'ACCEPTED' for k in (dag_joint.decisions_for(dag_joint.validate(problem)) if op=='DAG_JOINT_ID' else module.DECISIONS)}))
+        reviewer='homepage researcher',evidence=('Source-reviewed retained premises and explicit outer-bound scope; complete_finite_mean_model refers only to the fully enumerated projected LP, not completeness of the original causal model.'
+            if op==mean_outer.OPERATION else 'source-bound reading audit and explicit current user scientific confirmation'),
+        decisions={k:'ACCEPTED' for k in (dag_joint.decisions_for(dag_joint.validate(problem)) if is_dag else module.DECISIONS)}))
+    if op=='DAG_EVENT_CONTRAST':
+        from .dag_event_contrast_entry import compose
+        native=compose(s,problem,native)
+    if op==mean_outer.OPERATION:native=mean_outer.wrap(native,s,problem,record['projection'])
     record.update(native_result=native,completed=True,state=native['state'],reason_code=native.get('reason_code'),
         message='数学库已计算并独立核验证书。' if native.get('independent_replay') else '数学库已返回检查结果；尚未交付估计。')
+    if op==mean_outer.OPERATION and native.get('independent_replay'):
+        record['message']=('已列条件没有共同解，未生成效果区间。' if native['state']=='INCOMPATIBLE' else
+            '已核验现有条件下的保守界限；是否还有其他限制仍未确定，没有据此声称界限最紧。')
     r.update(independent_replay=native.get('independent_replay',False),backend_called=native.get('backend_called',False),
         decision='CONDITIONAL_RESULT' if native.get('independent_replay') else 'WITHHELD')
     if native.get('independent_replay'):
         r['proof']=dict(method=op,binder=VERSION,certificate=native['certificate'],source_binding=reader.binding(case,s),
             review_binding=review['binding'],projection=record.get('projection'))
     return r
+
+
+def _json_number_values(value):
+    """Canonical JSON number values for the outer result comparison only.
+
+    Browsers serialize 1.0 as 1. The input/review bindings and native
+    certificates are still checked by their original validators; decimal
+    strings, nonintegral numbers and every semantic field stay unchanged.
+    """
+    if isinstance(value,float) and value.is_integer():return int(value)
+    if isinstance(value,dict):return {k:_json_number_values(v) for k,v in value.items()}
+    if isinstance(value,(list,tuple)):return [_json_number_values(v) for v in value]
+    return value
 
 
 def _result_contract(report):
@@ -518,10 +698,11 @@ def _result_contract(report):
         'clarification_questions')}
     entry=report['joint_entry']
     result['joint_entry']={k:entry.get(k) for k in (
-        'version','case_sha256','reading','audit','operation','problem','projection',
-        'existing_plan','required_conditions','condition_evidence',
+        'version','case_sha256','reading','audit','operation','problem','projection','condition_confirmation_version',
+        'condition_scope_version','pending_review','network_mean_bound_scope_version','bound_scope',
+        'existing_plan','required_conditions','condition_evidence','source_condition_choices_version','research_choice_receipt',
         'state','completed','reason_code','native_result','parts')}
-    return result
+    return _json_number_values(result)
 
 
 def replay(case,draft,report):

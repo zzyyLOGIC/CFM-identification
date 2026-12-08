@@ -79,13 +79,23 @@ def effect_native_study(q, **kwargs):
 
 def native_effect_request(q, *, cohort_evidence):
     from pfn_pipeline.identification_composition import EffectQueryV18
-    # Do not silently broaden this native entry to reversed-own named effects.
+    # Native named DIRECT/TOTAL always use own=1 minus own=0. The external
+    # ordered target is retained, and its sign is bound after native replay.
     if q.effect_kind != 'SPILLOVER_EFFECT' and q.first.own != 1:
-        raise ValueError('NATIVE_OBSERVATIONAL_NAMED_EFFECT_REVERSE_OWN_NOT_CONNECTED')
+        q = replace(q, first=q.second, second=q.first)
     return EffectQueryV18({'DIRECT_EFFECT': 'DIRECT', 'SPILLOVER_EFFECT': 'SPILLOVER',
                           'LOCAL_TOTAL_EFFECT': 'TOTAL'}[q.effect_kind],
         q.selected_weights(), q.second.exposure, q.first.exposure, spillover_own_treatment=q.first.own,
         cohort_authority='TRUSTED_FIXTURE', cohort_evidence=cohort_evidence)
+
+
+def ordered_effect_terms(q, study):
+    """Reuse native contrast algebra, preserving the source's ordered ends."""
+    from pfn_pipeline.identification_observational_effects import _canonical_terms
+    request = native_effect_request(q, cohort_evidence='Original audited evaluation scope; no identification approval')
+    terms = _canonical_terms(study, request)
+    sign = -1 if q.effect_kind != 'SPILLOVER_EFFECT' and q.first.own == 0 else 1
+    return tuple(replace(t, coefficient=sign*t.coefficient) for t in terms) if sign == -1 else terms
 
 
 def from_policy_reading(c):

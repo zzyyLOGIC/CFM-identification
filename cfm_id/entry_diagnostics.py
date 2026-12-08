@@ -12,7 +12,9 @@ LABELS={
     'NETWORK_OBSERVATIONAL_POLICY':('观察性网络政策','核对完整分配的观察概率、可比较性和目标政策支持'),
     'DAG_GENERAL_ID':('一般图 ID','对已声明的因果图和干预目标执行图推导'),
     'DAG_JOINT_ID':('联合干预 ID','一次固定所列全部干预变量；使用集合目标的图推导'),
+    'DAG_EVENT_CONTRAST':('两份干预安排的概率差','用已核验的同一干预分布公式计算两个指定事件概率，再按原问方向相减'),
     'FINITE_MEAN_JOINT':('有限均值联合约束求界','在同一有限均值模型中保留全部已采用等式和线性不等式'),
+    'NETWORK_MEAN_OUTER':('已列网络条件下的保守界限','核验原题必然满足的均值限制；没有确认原因果模型已列全，不将范围称为最紧界限'),
     'SYMBOLIC_MEAN_JOINT':('符号联合均值界限','固定有理系数、保留参数域与仿射限制，核对各最优分段及其适用区域'),
     'BINARY_IV_LATE_ATE':('二元工具变量','分别核对工具、实际处理、目标人群及总体概率表'),
     'population':('总体 ATE 或界限','按总体规格中的目标和信息准备原生候选'),
@@ -121,12 +123,15 @@ def summarize(result, *, operation=None, plan=None, problem=None):
                  dict(field='outcome',value=p.get('outcome'),meaning='本次请求的结果变量'),
                  dict(field='model',value=p.get('model'),meaning='按已声明的因果模型检查图推导'),
                  dict(field='information',value=p.get('information'),meaning='v2有限共同记录只用于声明观测变量范围，输出总体分布的符号公式；v1保留已知总体信息合同')]
-    if method=='FINITE_MEAN_JOINT' and p:
+    if method in ('FINITE_MEAN_JOINT','NETWORK_MEAN_OUTER') and p:
         rows=p.get('constraints',[])
         details=[dict(field='target',value=p.get('target'),meaning='在同一组均值上共同求这个线性目标'),
                  dict(field='adopted_constraints',value=[c.get('id') for c in rows if c.get('adoption')=='ADOPTED'],meaning='求界时共同保留'),
                  dict(field='undecided_constraints',value=[c.get('id') for c in rows if c.get('adoption')=='UNDECIDED'],meaning='尚未决定时停止，不自动采用'),
                  dict(field='not_adopted_constraints',value=[c.get('id') for c in rows if c.get('adoption')=='NOT_ADOPTED'],meaning='保留原声明，不用于缩小界限')]
+        if method=='NETWORK_MEAN_OUTER':
+            details.append(dict(field='bound_scope',value=deepcopy(joint.get('bound_scope')),
+                meaning='原模型是否还有其他限制仍未知；已核验界限有效，未核验其最紧性'))
     snapshot=json.dumps(dict(result=r,plan=plan,operation=operation,problem=p),sort_keys=True,ensure_ascii=False,
                         allow_nan=False,separators=(',',':'),default=canonical_data)
     return dict(version=VERSION,source_snapshot_sha256=sha256(snapshot.encode('utf8')).hexdigest(),

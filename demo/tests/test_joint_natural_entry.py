@@ -109,14 +109,15 @@ def test_extra_individual_restriction_blocks():
     r=prepared(case,s);assert r['joint_entry']['state']=='UNSUPPORTED' and not r['backend_called']
 
 
-@pytest.mark.parametrize('status,state',[('ADOPTED','REVIEW_REQUIRED'),('UNDECIDED','NEEDS_INPUT'),
-    ('NOT_ADOPTED','UNSUPPORTED'),('CONTRADICTED','UNSUPPORTED')])
+@pytest.mark.parametrize('status,state',[('ADOPTED','REVIEW_REQUIRED'),('UNDECIDED','REVIEW_REQUIRED'),
+    ('UNKNOWN','NEEDS_INPUT'),('NOT_ADOPTED','UNSUPPORTED'),('CONTRADICTED','UNSUPPORTED')])
 def test_explicit_mean_existence_preserves_premise_gate(status,state):
     case,s=fixture()
     s['conditions'].append(dict(code='finite_first_moments',statement='本题所需均值存在且有限',
         status=status,evidence=s['family']['evidence']))
     r=prepared(case,s)
     assert r['joint_entry']['state']==state
+    assert not r['backend_called']  # A cited proposal still needs an actual adoption decision.
     if status=='ADOPTED':
         assert 'finite_first_moments' in [x['code'] for x in r['condition_review']['items']]
         result=finish(case,s)
@@ -186,8 +187,13 @@ def test_identical_questions_are_presented_once_without_losing_different_gaps():
 
 def test_audit_format_retry_keeps_original_reading_and_exact_scope():
     from demo.tests.test_design_scope_audit import audit_fields
+    from cfm_id_llm.network_completeness_audit import VERSION
     case,s=fixture();p=prepared(case,s);audit=p['joint_entry']['audit'];calls=[]
     audit.update(audit_fields(s))
+    evidence=s['network']['evidence']
+    audit.update(network_completeness_version=VERSION,
+        network_completeness=dict(basis='COMPLETE_DECLARED',evidence=deepcopy(evidence),
+            coverage_statement=evidence[0]['quote']))
     def call(request,stage):
         calls.append(stage)
         if stage=='joint_source_read':return s

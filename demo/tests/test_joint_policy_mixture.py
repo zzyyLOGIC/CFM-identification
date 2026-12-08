@@ -81,11 +81,14 @@ def test_independent_replay_rejects_wrong_target_even_if_builder_agrees(monkeypa
 
 
 def test_missing_mean_sufficiency_never_executes():
-    from demo.tests.test_joint_natural_entry import prepared
+    from demo.tests.joint_fixtures import prepared
     case, reading = materials()
     next(c for c in reading['conditions'] if c['code']=='mean_sufficiency')['status'] = 'UNDECIDED'
     result = prepared(case, reading)
-    assert result['joint_entry']['state'] == 'NEEDS_INPUT'
+    # This premise is already proposed and cited: confirm it once, without
+    # treating the existing material as missing or executing before adoption.
+    assert result['joint_entry']['state'] == 'REVIEW_REQUIRED'
+    assert result['condition_review'] and not result.get('independent_replay')
     assert not result['backend_called']
 
 
@@ -115,8 +118,8 @@ def test_assignment_encoding_is_not_coerced(value):
 def test_homepage_routes_mixtures_to_the_joint_model(first, second, expected):
     from cfm_id import project as homepage
     from cfm_id_llm import network_source_route as route
-    from demo.tests.test_design_scope_audit import audit_fields
-    from demo.tests.test_joint_natural_entry import prepared
+    from demo.tests.joint_fixtures import audit_fields
+    from demo.tests.joint_fixtures import prepared
 
     case, reading = materials(first, second)
     evidence = reading['family']['evidence']
@@ -128,6 +131,8 @@ def test_homepage_routes_mixtures_to_the_joint_model(first, second, expected):
                  policy_information=claim('BOUNDED_MEAN_MODEL'))
     audit = prepared(case, reading)['joint_entry']['audit']
     audit.update(audit_fields(reading))
+    from demo.tests.joint_fixtures import complete_network_audit
+    audit.update(complete_network_audit(evidence, evidence[0]['quote']))
     replies = dict(direct_draft=dict(verification_route='NETWORK_FINITE_POLICY'),
                    network_source_route=scope, joint_source_read=reading, joint_source_audit=audit)
     result = homepage.direct_then_verify(case, lambda request, stage: replies[stage], population_ate=True)

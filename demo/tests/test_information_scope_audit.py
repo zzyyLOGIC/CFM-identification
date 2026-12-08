@@ -12,7 +12,15 @@ def source_audit(case, reading, fields=None):
     fields = fields or reader.fields(reading)
     from demo.tests.test_design_scope_audit import audit_fields
     from demo.tests.test_local_target_event_audit import event_fields
+    from cfm_id_llm.network_completeness_audit import VERSION as completeness_version
+    # This fixture's graph source explicitly declares completeness. Include
+    # that declaration in current audit receipts; do not waive the new check.
+    graph=next(x for x in case['sources'] if x['source_id']=='graph')
+    assert '关系表完整' in graph['text']
     return dict(**audit_fields(reading),**event_fields(reading),binding=reader.binding(case,reading),scientific_approval=False,
+        network_completeness_version=completeness_version,
+        network_completeness=dict(basis='COMPLETE_DECLARED',coverage_statement='关系表完整',
+            evidence=[dict(source_id='graph',quote='关系表完整')]),
         findings=[dict(field=k,verdict='MATCH',reason='Offline source audit fixture',question=None,
                        evidence=v.get('evidence',[])) for k,v in fields.items()],
         information_scope_version=scope.VERSION,

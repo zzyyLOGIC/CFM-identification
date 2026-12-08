@@ -3,7 +3,7 @@
 Ordinary document uploads remain metadata-only. This opt-in reader preserves IDs,
 isolates and row provenance; it never infers edges, drops weights or completes a graph.
 """
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from hashlib import sha256
 from pathlib import Path
 import csv
@@ -135,6 +135,10 @@ class NetworkTable:
     unused_node_columns: tuple[str, ...] = ()
 
     @property
+    def relation_label(self):
+        return '无向、无权重、无自环'
+
+    @property
     def token(self):
         return 'network_' + sha256(json.dumps(asdict(self), ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -148,17 +152,28 @@ class NetworkTable:
         text = (f'用户上传的对象关系文件，结构引用 {self.token}。'
                 f'对象表 {self.node_file[0]}（SHA256 {self.node_file[1]}）；关系表 {self.edge_file[0]}（SHA256 {self.edge_file[1]}）。'
                 f'程序读取完整对象编号及顺序：{json.dumps(self.nodes, ensure_ascii=False)}。'
-                f'共 {len(self.edges)} 条无向、无权重、无自环关系；完整关系在本次本地文件对象中，可通过结构引用读取，不需重新抄写。'
+                f'共 {len(self.edges)} 条{self.relation_label}关系；完整关系在本次本地文件对象中，可通过结构引用读取，不需重新抄写。'
                 f'关系含义与记录时期（用户说明）：{json.dumps(self.description, ensure_ascii=False)}。{complete}'
                 '这些记录不证明随机化、均值充分性、无其他干扰或总体信息可用；科学条件另行审核。')
         return dict(source_id='uploaded_network', kind='OTHER', label='上传的对象名单和关系表', text=text)
 
 
+@dataclass(frozen=True)
+class DirectedNetworkTable(NetworkTable):
+    # A distinct manifest keeps historical undirected hashes unchanged.
+    kind: str = field(default='DIRECTED', init=False)
+
+    @property
+    def relation_label(self):
+        return '有向（起点/source/from列指向终点/target/to列）、无权重、无自环'
+
+
 def load_network(nodes_path, edges_path, declaration, *, shared_tables=None):
     if not isinstance(declaration, dict) or set(declaration) != {'kind', 'completeness', 'description'}:
         fail('NETWORK_DESCRIPTION_REQUIRED', '请说明关系的含义、记录时期及是否完整。')
-    if declaration['kind'] != 'UNDIRECTED':
-        fail('NETWORK_KIND_UNSUPPORTED', '此入口处理相互联系的无向关系；不会自动去掉方向或推定关系含义。')
+    if declaration['kind'] not in ('UNDIRECTED','DIRECTED'):
+        fail('NETWORK_KIND_UNSUPPORTED', '请选择有向或无向关系；关系的实际含义仍需在材料中说明。')
+    directed=declaration['kind']=='DIRECTED'
     if declaration['completeness'] not in ('COMPLETE', 'INCOMPLETE', 'UNKNOWN'):
         fail('NETWORK_COMPLETENESS_REQUIRED', '请选择完整、部分或尚不清楚。')
     desc = declaration['description']
@@ -178,8 +193,8 @@ def load_network(nodes_path, edges_path, declaration, *, shared_tables=None):
         u, v = _id(row[si], i), _id(row[ti], i)
         if u not in known or v not in known: fail('NETWORK_UNKNOWN_NODE', f'关系表第 {i} 条记录的编号不在对象表中。')
         if u == v: fail('NETWORK_SELF_EDGE', f'关系表第 {i} 条记录连接对象自身。')
-        key = frozenset((u, v))
-        if key in seen: fail('NETWORK_DUPLICATE_EDGE', f'关系表第 {i} 条记录重复，包括反向重复；请确认是否实际代表多次事件。')
+        key = (u, v) if directed else frozenset((u, v))
+        if key in seen: fail('NETWORK_DUPLICATE_EDGE', f'关系表第 {i} 条记录重复；请确认是否实际代表多次事件。')
         seen.add(key); edges.append((u, v))
     if shared_tables is not None:
         from .shared_materials import table_source
@@ -187,7 +202,8 @@ def load_network(nodes_path, edges_path, declaration, *, shared_tables=None):
             table_source('shared_roster', '上传名册 · '+nf['name'], nh, (row for _, row in nr)),
             table_source('shared_edges', '上传关系表 · '+ef['name'], eh, (row for _, row in er)),
         ])
-    return NetworkTable(nodes, tuple(edges), tuple(i for i, _ in nr), tuple(i for i, _ in er),
+    table_type=DirectedNetworkTable if directed else NetworkTable
+    return table_type(nodes, tuple(edges), tuple(i for i, _ in nr), tuple(i for i, _ in er),
                         tuple(nf[k] for k in ('name', 'sha256', 'sheet')),
                         tuple(ef[k] for k in ('name', 'sha256', 'sheet')), desc.strip(), declaration['completeness'],
                         tuple(h for i, h in enumerate(nh) if i != ni))

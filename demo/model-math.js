@@ -9,6 +9,13 @@
  'use strict';
  const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const greek=/[\u0370-\u03ff]/, han=/[\u3400-\u9fff]/;
+ const mathWords=/^(?:Pr|do|exp|log|ln|sin|cos|tan|min|max|Var|Cov|argmin|argmax)$/;
+ function proseWord(text,index){
+  const word=/^[A-Za-z]{2,}/.exec(text.slice(index))?.[0];
+  if(!word)return '';
+  const rest=text.slice(index+word.length);
+  return /^[_^]/.test(rest)||(mathWords.test(word)&&/^\s*[([{]/.test(rest))?'':word;
+ }
  const opening={'(':')','[':']','{':'}'};
  const symbols={'∑':'\\sum ','∈':'\\in ','≤':'\\le ','≥':'\\ge ','≠':'\\ne ','∞':'\\infty ','×':'\\times ','·':'\\cdot ','−':'-','∩':'\\cap ','∪':'\\cup ','→':'\\to '};
  function math(raw,tex,display=false){
@@ -45,6 +52,15 @@
   while(i<text.length){
    const c=text[i];
    if(c==='\n'||c==='\r')break;
+   // A bare formula can sit inside an English sentence. Do not typeset the
+   // surrounding words as a product of letters, or swallow the next sentence.
+   if(!stack.length&&!script&&proseWord(text,i))break;
+   if(c==='.'&&!stack.length&&!( /\d/.test(text[i-1]||'')&&/\d/.test(text[i+1]||'')))break;
+   if(c==='\\'){
+    const command=/^\\(?:[A-Za-z]+|[^A-Za-z])/.exec(text.slice(i));
+    if(!command)break;
+    i+=command[0].length;script=false;continue;
+   }
    if(opening[c]){stack.push(opening[c]);script=false;i++;continue;}
    if(')]}'.includes(c)){if(stack.pop()!==c)return {end:i+1,valid:false};i++;continue;}
    if(c==='_'||c==='^'){script=true;i++;continue;}
@@ -75,11 +91,13 @@
  function plain(text){
   let html='',i=0;
   while(i<text.length){
+   const word=proseWord(text,i);
+   if(word){html+=escape(word);i+=word.length;continue;}
    if(text[i]==='\\'){
     // Undelimited TeX is common in model JSON. Keep an entire command expression
     // together; never detach the slash and format the remaining command name.
-    const stop=text.slice(i).search(/[\n\r。；]/),end=stop<0?text.length:i+stop;
-    const raw=text.slice(i,end);html+=math(raw,raw);i=end;continue;
+    const {end,valid}=bareEnd(text,i),raw=text.slice(i,end),trim=raw.trimEnd();
+    if(end>i){html+=valid?math(trim,trim):escape(trim);html+=escape(raw.slice(trim.length));i=end;continue;}
    }
    // ASCII words by themselves remain ordinary prose, not a product of letters.
    if(/[A-Za-z0-9(\[]/.test(text[i])||greek.test(text[i])||text[i]==='∑'){

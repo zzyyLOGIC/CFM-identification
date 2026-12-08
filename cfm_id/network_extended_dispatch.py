@@ -86,7 +86,7 @@ def target_coordinates(c,family,*,source_index=0):
                     exposure=c.exposure.kind,averaging=t.averaging)
     raise ValueError('REGISTERED_EXTENDED_READER_REQUIRED')
 
-def inspect_methods(entry,raw,*,note_review=None):
+def inspect_methods(entry,raw,*,note_review=None,allow_partial_outcome_means=False):
     family=entry['reader_id']
     out=dict(empty_result(),query_id=entry['query_id'],remaining_query_ids=deepcopy(entry['remaining_query_ids']),
         result_scope='SELECTED_QUERY_ONLY',fact_family=family,query_review=deepcopy(entry['query_review']),
@@ -104,13 +104,32 @@ def inspect_methods(entry,raw,*,note_review=None):
             c=contract.model.model_validate(decoded['facts'])
             out['study_context_binding']=period
         out.update(decoded,reading_candidate=deepcopy(raw),bundle=deepcopy(entry['bundle']))
-        missing=[];blocked=[]
+        missing=[];blocked=[];information_questions=[];source_gap_questions={}
+        if family==reading.OBS and t.averaging in ('OBSERVED_ALLOCATION_CONDITIONAL','UNKNOWN'):
+            conditional=c.assumptions.full_vector_conditional_exchangeability
+            if conditional.value is True and conditional.conditioning_description:
+                if conditional.conditioning_matches_fixed_context is False:
+                    blocked.append('EXCHANGEABILITY_CONDITIONING_NOT_CONNECTED')
+                elif conditional.conditioning_matches_fixed_context is not True:
+                    question=('可比性声明涉及这些背景变量：'+conditional.conditioning_description+
+                        '。本次希望固定这些背景作比较，还是还要按它们在人群中的分布平均？不清楚也可以说明。')
+                    missing.append(question)
+                    source_gap_questions.setdefault('assumptions.full_vector_conditional_exchangeability.conditioning_matches_fixed_context',[]).append(question)
         def require(d,name):
+            field=None
+            if family==reading.OBS:
+                if name=='评价名单在处理前固定':field='target.population_fixed_before_treatment'
+                elif name=='两端结果和背景相同':field='target.shared_outcome_and_context'
+                elif hasattr(c.assumptions,name):field='assumptions.'+name
+            question=None
             if d.value is None:
-                missing.append(reading.population_contract.QUESTION if name=='评价对象在抽签前固定'
-                               else '请明确本次分析是否采用这一条件：'+SCIENCE_NAMES.get(name,name)+'。')
+                question=(reading.population_contract.QUESTION if name in ('评价对象在抽签前固定','评价名单在处理前固定')
+                          else '请明确本次分析是否采用这一条件：'+SCIENCE_NAMES.get(name,name)+'。')
             elif d.value is False:blocked.append('DECLARED_MODEL_EXCLUDES:'+name)
-            elif not d.source_ids:missing.append('请补充声明的原文来源：'+name)
+            elif not d.source_ids:question='请补充声明的原文来源：'+name
+            if question:
+                missing.append(question)
+                if field:source_gap_questions.setdefault(field,[]).append(question)
         def require_information(d,question):
             # Availability/completeness is not a causal premise. Preserve the
             # supplied false/unknown value and ask for the missing information.
@@ -125,6 +144,8 @@ def inspect_methods(entry,raw,*,note_review=None):
             missing.append('请说明本题结果的评价时期与研究背景，以及相应的原文位置。')
         if not t.population or not t.source_ids:missing.append('请明确评价对象及目标原文。')
         if c.additional_restrictions:blocked.append('ADDITIONAL_RESTRICTIONS_REQUIRE_ADAPTER')
+        if any(r.adoption!='NOT_ADOPTED' for r in getattr(c,'mean_relations',())):
+            blocked.append('DECLARED_MEAN_RELATIONS_REQUIRE_ADAPTER')
         method=ARM if family==reading.ARM else MIX if family==reading.MIX else AVG.get(t.averaging)
         if family!=reading.OBS:
             gaps,excluded=design.component_gaps(c,local_effect=family==reading.ARM)
@@ -141,7 +162,10 @@ def inspect_methods(entry,raw,*,note_review=None):
                 else:require(getattr(c.assumptions,name),name)
         else:
             if method is None:
-                if t.averaging=='UNKNOWN':missing.append('请说明其余安排按实际采用规律平均，还是对处理前协变量调整后再平均。')
+                if t.averaging=='UNKNOWN':
+                    question='除已指定的本人和同伴状态外，其余对象的安排，是否沿用同一背景下实际采用的规律来平均？如果另有平均方式，请说明。'
+                    missing.append(question)
+                    source_gap_questions.setdefault('target.averaging',[]).append(question)
                 else:blocked.append('OBSERVATIONAL_AVERAGING_NOT_CONNECTED')
             if c.regime.kind!='OBSERVATIONAL':missing.append('请明确采用方式是否属于观察性研究。')
             if not c.regime.source_ids:missing.append('请提供采用方式的来源。')
@@ -150,7 +174,13 @@ def inspect_methods(entry,raw,*,note_review=None):
                 missing.append('请明确固定处理前背景W；时期不能代替具体背景。')
             science=SCIENCE.get(method,BASIC)
             for name in science:
-                d=getattr(c.assumptions,name);require(d,name)
+                d=getattr(c.assumptions,name)
+                derived=None
+                if name=='finite_conditional_first_moments':
+                    from .local_observation_contract import observational_bounded_mean_basis
+                    derived=observational_bounded_mean_basis(decoded['facts'])
+                if derived:out.setdefault('derived_conditions',{})[name]=derived
+                else:require(d,name)
                 if getattr(d,'scope',None) is not None and d.value is True:
                     if d.scope=='UNKNOWN':missing.append('请明确科学声明是否覆盖所有二元完整安排：'+name)
                     elif d.scope!='ALL_BINARY_ASSIGNMENTS':blocked.append('SCIENTIFIC_SCOPE_NOT_CONNECTED:'+name)
@@ -185,7 +215,6 @@ def inspect_methods(entry,raw,*,note_review=None):
                 if ((t.kind=='DIRECT_EFFECT' and not(a!=b and e==f)) or
                     (t.kind=='SPILLOVER_EFFECT' and not(a==b and e!=f)) or
                     (t.kind=='LOCAL_TOTAL_EFFECT' and not(a!=b and e!=f))):raise ValueError('LOCAL_EFFECT_KIND_COORDINATES_MISMATCH')
-                if t.kind!='SPILLOVER_EFFECT' and a!=1:blocked.append('NATIVE_OBSERVATIONAL_NAMED_EFFECT_REVERSE_OWN_NOT_CONNECTED')
         else:
             if t.aggregation=='UNKNOWN':missing.append('请明确政策结果的平均方式。')
             elif t.aggregation!='EQUAL_MEAN':blocked.append('POLICY_AGGREGATION_NOT_CONNECTED')
@@ -216,19 +245,30 @@ def inspect_methods(entry,raw,*,note_review=None):
                     if not {tuple(x.assignment[n] for n in c.study.nodes) for x in t.components}<={tuple(x) for x in s.assignment_cells}:continue
             else:
                 if method and s.operator not in observed_attributes.population_operators(t.averaging):blocked.append('TARGET_AVERAGING_AND_POPULATION_OPERATOR_MISMATCH');continue
-                require_information(s.complete_law_and_mean_scope,'请说明总体分布和结果均值实际覆盖哪些情况；如果目前只提供了一部分，请补充缺少的范围。')
+                from cfm_id_llm.observational_mean_coverage import partial_means_have_complete_law
+                partial_means=allow_partial_outcome_means and partial_means_have_complete_law(s)
+                from cfm_id_llm.partial_assignment_information import declared as partial_assignment
+                partial_probabilities=allow_partial_outcome_means and partial_assignment(s)
+                partial_means=partial_means or partial_probabilities
+                if not partial_means:
+                    require_information(s.complete_law_and_mean_scope,'请说明总体分布和结果均值实际覆盖哪些情况；如果目前只提供了一部分，请补充缺少的范围。')
                 require_information(s.same_study_and_context,'请核对这份总体信息是否针对本次研究对象和背景；其他研究或其他背景的资料不能直接代入。')
-                if s.complete_law_and_mean_scope.value is not True or s.same_study_and_context.value is not True:
+                if (s.complete_law_and_mean_scope.value is not True and not partial_means) or s.same_study_and_context.value is not True:
                     # A declared partial table need not sum to one. It remains
                     # unavailable; do not normalize it or send it to the solver.
                     information_scope_gap=True
                     continue
-                _information_shape(s,c.study.nodes)
+                _information_shape(s,c.study.nodes,allow_partial_probability=partial_probabilities)
+                if partial_means:
+                    out.setdefault('partial_mean_information',[]).append(i)
             available.append(i)
-        if not available and not information_scope_gap:missing.append('需要覆盖本目标的总体信息；有限记录不能替代，未给定的格子不能补造。')
+        if not available and not information_scope_gap:
+            question='需要覆盖本目标的总体信息；有限记录不能替代，未给定的格子不能补造。'
+            missing.append(question);information_questions.append(question)
         if len(available)>1:blocked.append('MULTIPLE_POPULATION_SOURCES_REQUIRE_JOINT_ADAPTER')
+        if source_gap_questions:out['source_gap_questions']=source_gap_questions
         if blocked:return dict(out,state='ADAPTER_NOT_CONNECTED',reason_code=blocked[0],unsupported_reasons=blocked,clarification_questions=missing)
-        if missing:return dict(out,state='NEEDS_INPUT',reason_code='EXTENDED_NETWORK_FACTS_INCOMPLETE',clarification_questions=list(dict.fromkeys(missing)))
+        if missing:return dict(out,state='NEEDS_INPUT',reason_code='EXTENDED_NETWORK_FACTS_INCOMPLETE',clarification_questions=list(dict.fromkeys(missing)),information_questions=information_questions)
         from .reading_note_review import inspect_notes
         notes=inspect_notes(entry,raw,[x.model_dump() for x in c.unresolved],contract.documents(entry['bundle']),note_review)
         if notes['worksheet'] is not None:out.update(note_review_worksheet=notes['worksheet'],note_review_receipt=notes['receipt'],reading_notes=decoded['facts']['unresolved'],reading_recheck_notes=notes['reading_recheck_notes'])
@@ -254,8 +294,12 @@ def inspect_methods(entry,raw,*,note_review=None):
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
         return dict(out,state='CHECK_BLOCKED',reason_code='INVALID_EXTENDED_NETWORK_READING',diagnostic=str(exc)[:500])
 
-def _information_shape(s,nodes):
+def _information_shape(s,nodes,*,allow_partial_probability=False):
     """Reject ignored coordinates and noncanonical laws; never fill their scope."""
+    if allow_partial_probability:
+        from cfm_id_llm.partial_assignment_information import validate
+        validate(s,nodes)
+        return
     fields={'FINITE_ASSIGNMENT_LAW':('assignment_masses',),'FACTORIZED_ARM_LAW':('probabilities','covered_cells'),
         'MIXTURE_ARM_LAW':('mixture_components','covered_cells'),'STRATIFIED_ARM_LAW':('adjustment_variable','strata','covered_cells'),
         'NODEWISE_ARM_LAW':('adjustment_variable','profiles','covered_cells'),'NODEWISE_MIXTURE_ARM_LAW':('adjustment_variable','profiles','covered_cells')}
@@ -313,7 +357,13 @@ def _native_inputs(plan,row,pair):
     review=pair['science_review'];evidence=review.evidence+'; review='+review.binding_sha256
     provenance=lambda ids:'Reviewed original source locators: '+','.join(ids)+'; '+evidence
     external=getattr(review,'authority',None)=='EXTERNAL_RESEARCH_REVIEW'
-    def condition(name):return Assumption(name=name,source='human_confirmation' if external else 'demo_specification',confirmed=True,status='ADMITTED',evidence=[provenance(getattr(c.assumptions,name).source_ids),review.reviewer])
+    def condition(name):
+        derived=(plan.get('derived_conditions') or {}).get(name)
+        if derived:
+            from .local_observation_contract import observational_bounded_mean_basis
+            if derived!=observational_bounded_mean_basis(plan['facts']):raise ValueError('DERIVED_MOMENT_BASIS_CHANGED')
+        return Assumption(name=name,source='human_confirmation' if external else 'demo_specification',confirmed=True,status='ADMITTED',
+            evidence=[provenance(getattr(c.assumptions,name).source_ids),review.reviewer,*([str(derived)] if derived else [])])
     if row['method']==ARM:
         local_methods.resolve(row['method'],local_methods.ARM_MEAN)
         net=NetworkExposureSpec(network_id='arm_'+sha(c.study.model_dump()),node_ids=c.study.nodes,undirected_edges=c.study.edges)
@@ -442,7 +492,11 @@ def _execute_plan(plan,*,plan_review=None,native_reviews=None,research_protocol_
             for name in ('study','source','assumptions','signature','requests','license'):
                 if hasattr(inquiry,name) and getattr(r,name)!=getattr(inquiry,name):raise ValueError('OBSERVATIONAL_INPUT_MISMATCH:'+name)
             if len(r.proofs)!=1:raise ValueError('EXACT_EFFECT_PROOF_REQUIRED')
-            cert=r.summary();expression=r.proofs[0].identified_functional;fingerprint=r.proofs[0].target_fingerprint
+            from .observational_contrast_orientation import bind as bind_direction
+            ordered,direction=bind_direction(plan['proposed_target'],_native_payload(r.proofs[0]))
+            cert=r.summary();expression=ordered['identified_functional'];fingerprint=ordered['target_fingerprint']
+            if direction is not None:
+                cert=dict(kind='ORDERED_OBSERVATIONAL_CONTRAST',native_certificate=cert,contrast_orientation=direction)
         if method==ARM:
             local_execution.replay_outcome(method,local_methods.ARM_MEAN,result,inquiry=inquiry,input_digest=before)
         elif observed_binding is not None:

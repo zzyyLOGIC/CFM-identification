@@ -23,7 +23,12 @@ def audit_fields(reading):
     'Assignments are not independent.',
     '不假设各家独立抽签。',
     '没有说明各站独立分配。',
+    '没有采用分别独立抽签的方案。',
+    '尚未决定这十个对象是否分别独立抽签。',
     'We do not know whether stores are assigned independently.',
+    '未采用独立抽签，统一选定三家。',
+    '独立抽签吗？',
+    '能否让这些对象独立抽签还未决定。',
 ])
 def test_marginal_realization_and_randomization_do_not_declare_independence(text):
     assert not scope.explicit_independence([dict(quote=text)])
@@ -33,9 +38,14 @@ def test_marginal_realization_and_randomization_do_not_declare_independence(text
     '每个网点在6月前独立抽签，各有1/2概率。',
     '各店的抽签相互独立，概率不一定相同。',
     '独立伯努利分配。',
+    '十二家单位分别独立抽签。',
+    '九个社区各自独立掷硬币决定分配。',
     'Each store is assigned independently.',
     '各家独立掷公平硬币决定是否启用，四家的硬币相互独立。',
     '还没确定是否明天开通，各站的抽签相互独立。',
+    '六个对象独立抽签启用服务。',
+    'A、B、C独立抽签，机会分别是0.2、0.4、0.6。',
+    '20个学校独立地抽签。',
 ])
 def test_explicit_joint_rule_anchor(text):
     assert scope.explicit_independence([dict(quote=text)])

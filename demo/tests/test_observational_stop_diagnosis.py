@@ -9,7 +9,7 @@ from test_observational_effect_entry import fixture
 from test_observational_contract_recovery import audit
 
 
-@pytest.mark.parametrize('defect',['extra','refusal'])
+@pytest.mark.parametrize('defect',['extra'])
 @pytest.mark.parametrize('cause',['READING_OMISSION','DECLARATION_CONFIRMED','EXPLICIT_UNKNOWN'])
 def test_stopping_declarations_checked_without_automatic_value_changes(defect,cause):
     case,good=fixture('observed');bad=deepcopy(good)
@@ -58,6 +58,33 @@ def test_stopping_declarations_checked_without_automatic_value_changes(defect,ca
         assert out['joint_entry']['state']=='NEEDS_INPUT'
         assert out['clarification_questions']==['这项条件本次是否采用？']
         assert 'condition_review' not in out
+
+
+def test_confirmed_exchangeability_refusal_keeps_existing_bounds_question():
+    # Refusal now has an existing bounded route. Test its real remaining gap,
+    # rather than requiring the old point-method exclusion diagnosis.
+    from test_observational_condition_evidence import mocked_inventory
+    case,wire=fixture('observed')
+    wire['assumptions']['full_vector_conditional_exchangeability']['value']=False
+    before=deepcopy(wire);stages=[]
+    def call(request,stage):
+        stages.append(stage)
+        if stage=='joint_source_read':return wire
+        if stage.startswith('joint_source_audit'):return audit(case,wire)
+        if stage.startswith('joint_condition_semantics'):return mocked_inventory(case,wire)
+        assert stage=='joint_gap_review'
+        body=json.loads(request['user_prompt']);gaps=body['gaps']
+        assert {x['reason_code'] for x in gaps.values()}=={'OUTCOME_DEFINITION_RANGE_REQUIRED'}
+        return dict(binding=gap.binding(case,body['candidate'],gaps),scientific_approval=False,
+            findings=[dict(field=k,cause='MISSING_IN_SOURCE',evidence=[],
+                reason='原材料未给出结果的定义范围。',question='结果按定义最低和最高能取多少？')
+                for k in gaps])
+    out=entry.prepare(case,dict(draft={},draft_sha256=digest({}),checks=[]),call)
+    assert wire==before and not out['backend_called']
+    assert out['joint_entry']['state']=='NEEDS_INPUT'
+    assert out['joint_entry']['reading']['facts']['assumptions']['full_vector_conditional_exchangeability']['value'] is False
+    assert out['clarification_questions']==['结果按定义最低和最高能取多少？']
+    assert 'joint_source_read_retry1' not in stages
 
 
 def test_stop_confirmation_is_not_a_general_gap_approval():

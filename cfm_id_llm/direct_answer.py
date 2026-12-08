@@ -25,6 +25,7 @@ def network_request(case, *, network_focus=False):
     result['system_prompt'] += '\n每份答案另含verification_route，作为待读原文核对的候选提示：DAG_JOINT表示一个问题同时设定多个变量的干预分布；NETWORK_JOINT_MEANS表示网络固定政策均值或差值带有均值等式/线性不等式或均值顺序（包括不采用或待定的关系）；NETWORK_FINITE_POLICY表示随机试验背景下按给定概率选择有限份完整政策、求其平均结果；NETWORK_OBSERVATIONAL_POLICY表示观察性网络中求一份完整政策的平均结果；随机化网络的局部事件效应或其他目标为OTHER。按原问选择，不按能否识别选择。此提示不是科学批准。'
     result['system_prompt'] += '\n观察性网络的局部直接、同伴或局部总效应另用NETWORK_OBSERVATIONAL_EFFECTS，保留原观察规律平均、共同背景分层平均或逐对象特征调整平均的区别；不要改成完整政策目标。'
     result['system_prompt'] += '\n原问保留未知总体参数、要求给出参数变化时的上下界，并明确有限均值模型及线性限制时，用SYMBOLIC_MEAN_JOINT；不可把符号参数随意代成数字。原文尚未明确模型完整性仍保留未知，提示不批准模型。'
+    result['system_prompt'] += '\n观察性网络的局部比较，即使含未知总体均值、拒绝可比性或另有均值等式/不等式，也仍用NETWORK_OBSERVATIONAL_EFFECTS读取原分层、概率和条件；不要仅因答案是符号界限就改成抽象均值模型。额外关系必须保留，由后端检查能否完整表达。'
     result['system_prompt'] += '\nNETWORK_FINITE_POLICY也包括两套有限随机政策的均值之差；NETWORK_OBSERVATIONAL_POLICY也包括两份固定政策之差或有限份政策混合，必须原样保留两端，不将效应改成政策水平。'
     result['system_prompt'] += '\n随机试验中只有一份固定完整政策或两份固定政策之差，若资料是完整安排总体律/均值，或本人和同伴状态的总体均值，可提示NETWORK_FINITE_POLICY。均值充分性不等于额外的均值等式或顺序；明确有限均值范围模型及额外联合限制仍提示NETWORK_JOINT_MEANS。未知保持原样，由后续原文核对分派。'
     result['system_prompt'] += '\n上述随机化局部目标的OTHER有以下专用入口：原问同时要求多个局部状态均值或效应，或指定评价子群、非等权对象权重时，用NETWORK_LOCAL_BUNDLE。每问保留自己的评价名单、权重和比较方向，不合并成全体等权目标。一个问题涉及多个对象不等于多个问题。该提示不要求上传关系文件；文字中的关系也须由后续读取和来源审核核对。子群或权重尚未明确仍保留未知，不能自行确定。'

@@ -45,13 +45,15 @@ def test_other_failures_not_retried(tmp_path,monkeypatch,code,reason):
     assert len(calls)==1 and not r.automatic_direct_length_retries
 
 
-def test_timeout_retries_exact_request_once_and_keeps_an_adverse_answer(tmp_path, monkeypatch):
+@pytest.mark.parametrize('code,diagnostics',[('TIMEOUT',{}),('TRANSPORT_ERROR',{'response_bytes':0}),
+    *[('HTTP_ERROR',{'http_status':code}) for code in (408,502,503,504)]])
+def test_timeout_retries_exact_request_once_and_keeps_an_adverse_answer(tmp_path, monkeypatch,code,diagnostics):
     e=Engine(tmp_path);r=Run(owner='offline');seen=[]
     request=dict(system_prompt='Complete contract',user_prompt='Unchanged original materials')
     adverse={'status':'NEEDS_INPUT'}
     def call(run, req, stage):
         seen.append((deepcopy(req),stage))
-        if len(seen)!=2:raise ProviderError('timeout',code='TIMEOUT')
+        if len(seen)!=2:raise ProviderError('timeout',code=code,diagnostics=diagnostics)
         return adverse
     monkeypatch.setattr(e,'call',call)
     assert e._call_direct(r,request,'direct_draft')==adverse
@@ -59,6 +61,27 @@ def test_timeout_retries_exact_request_once_and_keeps_an_adverse_answer(tmp_path
     with pytest.raises(ProviderError):e._call_direct(r,request,'joint_source_read')
     assert len(seen)==3 and r.automatic_direct_transport_retries==1
     assert not r.reviews and r.result is None
+
+
+@pytest.mark.parametrize('status',[400,401,403,404,429])
+def test_account_and_request_http_errors_are_not_automatically_retried(tmp_path,monkeypatch,status):
+    e=Engine(tmp_path);r=Run(owner='offline');calls=[]
+    def call(*args):
+        calls.append(1)
+        raise ProviderError('request failed',code='HTTP_ERROR',diagnostics={'http_status':status})
+    monkeypatch.setattr(e,'call',call)
+    with pytest.raises(ProviderError):e._call_direct(r,{},'direct_draft')
+    assert calls==[1] and r.automatic_direct_transport_retries==0
+
+
+@pytest.mark.parametrize('diagnostics',[{}, {'response_bytes':8}, {'http_status':401}])
+def test_other_transport_failures_do_not_start_an_automatic_loop(tmp_path,monkeypatch,diagnostics):
+    e=Engine(tmp_path);r=Run(owner='offline');calls=[]
+    def call(*args):
+        calls.append(1);raise ProviderError('connection stopped',code='TRANSPORT_ERROR',diagnostics=diagnostics)
+    monkeypatch.setattr(e,'call',call)
+    with pytest.raises(ProviderError):e._call_direct(r,{},'joint_source_audit')
+    assert len(calls)==1 and not r.automatic_direct_transport_retries and not r.reviews
 
 
 def test_default_workflow_callback_uses_recovery(tmp_path,monkeypatch):

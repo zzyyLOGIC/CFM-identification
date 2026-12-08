@@ -1,0 +1,74 @@
+.condition-comparison{margin:24px 0 8px;border:1px solid #dce3e9;border-radius:14px;background:#fff;overflow:hidden;color:#23313c;min-width:0}
+.condition-comparison>summary{padding:18px 22px;font-weight:650;cursor:pointer;margin:0!important;line-height:1.5}
+.condition-comparison>summary span{font-size:13px;font-weight:400;color:#6c7580;margin-left:10px}
+.condition-comparison .cc-body{padding:0 22px 22px;min-width:0;overflow-wrap:anywhere}
+.condition-comparison .cc-intro{font-size:15px;line-height:1.8;margin:4px 0 8px}
+.condition-comparison .cc-origin,.condition-comparison .cc-scope,.condition-comparison .cc-submit-note,.condition-comparison .cc-proof,.condition-comparison .cc-footnote{font-size:13px;color:#647381;line-height:1.7}
+.condition-comparison details{border:0!important;margin:12px 0!important;padding:0!important}
+.condition-comparison details>summary{font-size:14px;padding:6px 0!important;margin:0!important}
+.condition-comparison .cc-form{margin:18px 0 0;max-width:760px}
+.condition-comparison label{display:block;font-size:14px;font-weight:600;margin:12px 0}
+.condition-comparison select,.condition-comparison input{box-sizing:border-box;display:block;width:100%;max-width:100%;padding:10px 12px;margin-top:7px;border:1px solid #ccd5dd;border-radius:8px;background:#fff;font:inherit;color:#23313c}
+.condition-comparison .cc-range{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.condition-comparison .cc-editor{padding:0 2px}
+.condition-comparison .cc-condition-card{margin:14px 0;padding:14px 16px;background:#f6f8fa;border:1px solid #e1e7ec;border-radius:10px}
+.condition-comparison .cc-condition-card p{margin:6px 0;line-height:1.7;font-size:14px}
+.condition-comparison .cc-role{font-size:12px;color:#38678b;font-weight:600}
+.condition-comparison .cc-sources blockquote{margin:6px 0 12px;padding:10px 14px;border-left:3px solid #bfd2e2;background:#fff;font-size:14px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}
+.condition-comparison .cc-source-name{font-size:12px;color:#687788;margin:6px 0}
+.condition-comparison .cc-source-missing{font-size:13px;color:#7a643b;line-height:1.7;background:#faf8f3;padding:10px 12px;border-radius:6px}
+.condition-comparison .cc-fixed-item{padding:10px 0;border-bottom:1px solid #e9edf0;font-size:13px;line-height:1.7}
+.condition-comparison .cc-fixed-item p{margin:5px 0}
+.condition-comparison .cc-submit{font-size:14px;padding:11px 18px}
+.condition-comparison .cc-submit:not(:disabled){background:#23313c;color:#fff;border-color:#23313c;opacity:1}
+.condition-comparison .cc-submit:not(:disabled):hover{background:#35495a}
+.condition-comparison,.condition-comparison .cc-history,.condition-comparison .cc-form{scroll-margin-top:90px}
+.condition-comparison .cc-status{font-size:14px;line-height:1.7;margin:12px 0 0}
+.condition-comparison .cc-history{margin-top:24px;border-top:1px solid #e0e6eb;padding-top:4px}
+.condition-comparison .cc-version{padding:18px 0;border-bottom:1px solid #e8edf1}
+.condition-comparison h4{font-size:16px;margin:0 0 12px}
+.condition-comparison .cc-change{font-size:14px;line-height:1.8}
+.condition-comparison .cc-results{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}
+.condition-comparison .cc-results>div{padding:17px;background:#f5f7f9;border:1px solid #e3e8ee;border-radius:10px;min-width:0}
+.condition-comparison .cc-results>div+div{background:#eff6fc;border-color:#d6e5f3}
+.condition-comparison .cc-results>div>span{display:block;font-size:13px;color:#647381;margin-bottom:9px}
+.condition-comparison .cc-results strong{display:block;font-size:20px;line-height:1.6;font-weight:650}
+.condition-comparison .cc-conclusion{font-size:15px;line-height:1.8}
+.condition-comparison .cc-download{font-size:13px;text-decoration:underline}
+.condition-comparison .cc-add{font-size:13px;padding:9px 14px;margin:12px 0 0}
+.cc-support-note{margin:12px 0;padding:12px 14px;border-left:3px solid #8ca3b4;background:#f5f8fa;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.cc-support-note p{margin:4px 0}
+.cc-support-note[data-support-state="UNSUPPORTED"],.cc-support-note[data-support-state="NEEDS_INPUT"]{border-left-color:#bc9660;background:#fffaf2}
+.condition-comparison .cc-pending-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:8px 0;background:#f4f7fa;border-radius:8px;font-size:13px;line-height:1.7}
+.condition-comparison .cc-pending-item button{flex:none;font-size:12px;padding:5px 10px;background:#fff;color:#566474;border:1px solid #dce3e9;border-radius:6px}
+.condition-comparison .cc-overview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+.condition-comparison .cc-overview>div{background:#eff6fc;border:1px solid #d6e5f3;border-radius:10px;padding:16px;min-width:0}
+.condition-comparison .cc-overview>.cc-baseline{background:#f5f7f9;border-color:#e3e8ee}
+.condition-comparison .cc-overview>div>span{display:block;font-size:13px;color:#647381}
+.condition-comparison .cc-overview strong{display:block;font-size:20px;line-height:1.6;margin:10px 0}
+.condition-comparison .cc-overview p{font-size:13px;line-height:1.7;margin:8px 0 0}
+@media(max-width:600px){.condition-comparison .cc-overview{grid-template-columns:1fr}.condition-comparison .cc-overview strong{font-size:18px}}
+@media(max-width:600px){.condition-comparison>summary{padding:15px}.condition-comparison .cc-body{padding:0 15px 18px}.condition-comparison .cc-results,.condition-comparison .cc-range{grid-template-columns:1fr}.condition-comparison .cc-results strong{font-size:18px}.condition-comparison .cc-submit{width:100%}}
+
+.condition-catalog{margin:16px 0;border:1px solid var(--line,#dce2ec);border-radius:12px;padding:12px 16px}.condition-catalog article{margin:14px 0;padding-bottom:12px;border-bottom:1px solid var(--line,#dce2ec)}.condition-catalog h4{margin:12px 0 6px}.condition-catalog blockquote{margin:10px 0;padding:8px 12px;border-left:3px solid #c7d8e8;overflow-wrap:anywhere}.condition-catalog li{margin:8px 0}.condition-catalog p{overflow-wrap:anywhere}
+.condition-comparison .cc-formula {overflow-x:auto;overflow-y:hidden;min-width:0;max-width:100%;padding-block:6px;}
+.condition-comparison .cc-formula .model-math-block {display:block;}
+.condition-comparison .cc-formula .katex-display {margin:6px 0;}
+.condition-comparison .cc-formula-text {overflow-wrap:anywhere;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:.9rem;}
+.condition-comparison .cc-outcome-range{min-width:0;margin:18px 0;padding:16px;border:1px solid var(--line,#dce2ec);border-radius:12px}
+.condition-comparison .cc-outcome-range legend{font-weight:600;padding:0 6px}
+.condition-comparison .cc-outcome-range textarea{box-sizing:border-box;width:100%;max-width:100%;font:inherit;border:1px solid var(--line,#dce2ec);border-radius:8px;padding:10px;resize:vertical}
+.condition-comparison .cc-range-original blockquote{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;font-size:13px}
+.condition-comparison .cc-range-confirm{display:flex;align-items:flex-start;gap:8px;line-height:1.6}
+.condition-comparison .cc-range-confirm input{width:auto;flex:none;margin-top:5px}
+.condition-comparison .ccnum-panel{border-top:1px solid #dce3e9!important;padding-top:14px!important;margin-top:24px!important;scroll-margin-top:90px}
+.condition-comparison .ccnum-history{scroll-margin-top:90px}
+.condition-comparison .ccnum-panel>p,.condition-comparison .ccnum-record>p{font-size:14px;line-height:1.8}
+.condition-comparison .ccnum-form{max-width:760px}
+.condition-comparison .ccnum-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 20px}
+.condition-comparison .ccnum-fields label{min-width:0;margin:10px 0;line-height:1.6}
+.condition-comparison .ccnum-fields small{display:block;font-size:12px;font-weight:400;color:#647381;margin-top:5px}
+.condition-comparison .ccnum-status{font-size:14px;line-height:1.6}
+.condition-comparison .ccnum-record{border-top:1px solid #e0e6eb;padding:18px 0}
+.condition-comparison .ccnum-history{margin-top:24px}
+@media(max-width:600px){.condition-comparison .ccnum-fields{grid-template-columns:1fr}}

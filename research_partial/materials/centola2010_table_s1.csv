@@ -1,0 +1,7 @@
+trial,network_nodes,degree,random_adoption_fraction,clustered_adoption_fraction
+1,98,6,0.3814,0.5154
+2,128,6,0.2677,0.3937
+3,128,6,0.2834,0.5275
+4,128,6,0.3700,0.5590
+5,144,8,0.5104,0.6363
+6,144,8,0.4825,0.5944

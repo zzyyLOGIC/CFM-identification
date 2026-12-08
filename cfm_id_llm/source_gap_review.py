@@ -9,6 +9,7 @@ from pydantic import Field
 from .population_ate_reading import Strict
 from .compact_study import digest
 from . import joint_reading as sources
+from . import network_population_contract
 
 
 class Finding(Strict):
@@ -31,10 +32,30 @@ RULES='''只输出符合 output_schema 的 JSON 对象，不加 Markdown 或解�
 对照全部原材料、用户补充、candidate的具体值和gaps逐项核对：
 READING_OMISSION=原文已经明确提供，但候选缺失/错填；指出原句，question=null，交给后台重读。
 MISSING_IN_SOURCE=原文确实没有说明；EXPLICIT_UNKNOWN=原文明说不知道或尚未决定；SOURCE_CONFLICT=原文有冲突或确实歧义。上述三类用一句具体易答的问题，不要让用户重复填写整套材料。
+问题须区分事实缺失与研究前提待决定：前者问具体记录、编码或抽签规则；后者明确问“本次是否采用”并用该研究的变量说明含义，不让用户再写一篇研究说明。保留不采用、不知道和尚未决定的选择，不暗示必须同意。不要只列数学术语。
 INFORMATION_NOT_SUPPORTED=原文明确提供的资料不符合当前方法所需的资料种类；说明实际资料与所需资料，不把它说成用户漏写，question=null。
 DECLARATION_CONFIRMED=程序因明确不采用前提或未表达的额外科学限制而停止，且候选忠实保留了原文；保留停止，question=null。只允许用于明确标有declaration_stop的项。若该限制只是已有字段的重复、待定说明或资料备注，却被错当作额外限制，判READING_OMISSION；不能用此分类批准执行。
 凡原文已提供不要追问；不因candidate为null就判定原文缺失。所有cause忠实原文，不替用户接受常用前提，不用模型数学答案。
 MISSING_IN_SOURCE可无引文；其他结论必须给原文片段编号。每个gap恰好一项，binding照抄，scientific_approval=false。'''
+
+
+def declaration_gaps(reading, declarations, reason, questions=()):
+    """Locate a declaration in its actual source field before requesting repair.
+
+    No statement is classified or removed here. A fresh source comparison must
+    decide whether it is misplaced; a subsequent full audit still gates use.
+    """
+    gaps={}
+    for field in ('conditions','remaining'):
+        rows=reading.get(field,[])
+        blocked=[r for r in rows if r in declarations]
+        if not blocked:continue
+        gaps[field]=dict(candidate=rows,unhandled_declarations=blocked,
+            reason_code=reason,declaration_stop=all(r['status'] in ('ADOPTED','CONTRADICTED') for r in blocked),proposed_questions=list(questions),
+            instruction='核对本字段中的声明是否为额外科学限制，还是已表达的目标、设计或资料事实被重复归类。'
+                '实际限制必须保留；误填由后台修正这个字段并完整独立复核。'
+                '若需要移动到其他字段而非仅删除重复项，应完整重读，不能丢失原文含义。')
+    return gaps
 
 
 def binding(case,candidate,gaps):
@@ -51,7 +72,7 @@ def request(case,candidate,gaps,*,reading_contract=None):
     schema['$defs']['Finding']['properties']['field']['enum']=list(gaps)
     schema['$defs']['Citation']['properties']['source_id']['enum']=list(sources.sources(case))
     schema['properties']['findings'].update(minItems=len(gaps),maxItems=len(gaps))
-    return dict(system_prompt=RULES,user_prompt=json.dumps(dict(
+    return dict(system_prompt=RULES+'\n'+sources.SOURCE_INTERPRETATION+'\n'+network_population_contract.TIMING_SCOPES,user_prompt=json.dumps(dict(
         binding=binding(case,candidate,gaps),candidate=candidate,gaps=gaps,
         source_catalog=sources.sources(case),source_descriptions=sources.source_descriptions(case),reading_contract=reading_contract,
         output_schema=schema),ensure_ascii=False))

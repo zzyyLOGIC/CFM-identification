@@ -17,6 +17,24 @@ def operator(report, *, revision=4):
         return bundle_operator(report)
     c=e['native_result']['certificate'];s=e['reading']
     queries=[];weights=[]
+    if c.get('kind')=='NETWORK_MEAN_OUTER_BOUND':
+        # An enclosing interval is not an exact identified set. Register its
+        # distinct certificate; do not ask an estimator to treat it as sharp.
+        if c['status']=='INCOMPATIBLE':
+            return dict(mode='INCOMPATIBLE',target=c['target'],queries=[])
+        return dict(mode='REGISTER_CERTIFIED_FUNCTIONAL',target=c['target'],queries=[],
+            operator_spec=dict(version='native-functional/1',certificate=deepcopy(c)),
+            bound_scope=c['bound_scope'],sharp=False,identified_functional=dict(
+                operation='CERTIFIED_OUTER_INTERVAL',lower=c.get('lower'),upper=c.get('upper')))
+    if c.get('kind') in ('IV_SAMPLE_SYMBOLIC','OBSERVATIONAL_SAMPLE_SYMBOLIC'):
+        return dict(mode='REGISTER_CERTIFIED_FUNCTIONAL',target=c['target'],queries=[],
+            operator_spec=dict(version='symbolic-sample-functional/1',certificate=deepcopy(c)),
+            sample_used_as_population=False,numerical_population_compatibility_checked=False,
+            identified_functional=c.get('functional',dict(operation='LINEAR_COMBINATION',terms=c.get('terms',[]))))
+    if c.get('kind')=='POLICY_CHOICE_RANGE':
+        return dict(mode='REGISTER_CERTIFIED_FUNCTIONAL',target=c['target'],queries=[],
+            operator_spec=dict(version='native-functional/1',certificate=deepcopy(c)),
+            identified_functional=c['identified_functional'])
     if c.get('kind')=='DAG_SINGLE_SOURCE':
         if c['native']['state']!='POINT':raise ValueError('NONIDENTIFIABLE_DISTRIBUTION_NOT_ESTIMABLE')
         return dict(mode='REGISTER_CAUSAL_DISTRIBUTION',target=c['target'],
@@ -34,7 +52,8 @@ def operator(report, *, revision=4):
         else:queries.append(dict(id=key,**coordinates));weights.append(str(coef))
         return key
     if c.get('kind')=='EXISTING_OBSERVATIONAL_EFFECT':
-        result=c['native_outcome']['result'];p=result['proofs'][0];study=result['study'];target=c['target']
+        from .observational_contrast_orientation import ordered_proof
+        result=c['native_outcome']['result'];p=ordered_proof(c);study=result['study'];target=c['target']
         for index,t in enumerate(p['terms']):
             common=dict(kind='conditional_outcome_mean',unit=t['node_id'],own=t['own_treatment'],exposure=t['exposure_state'],
                 study=study,signature=result['signature'],target_fingerprint=p['target_fingerprint'])
@@ -88,6 +107,8 @@ def operator(report, *, revision=4):
     if c.get('kind')=='EXISTING_NETWORK_POLICY':
         result=c['native_outcome']['result'];parts=result.get('components') or [result]
         probabilities=result.get('policy_probabilities') or ['1']
+        measured=(dict(numeric_value_available=False,observed_data=deepcopy(c['information_basis']))
+                  if c.get('information_basis') else {})
         for p,prob in zip(parts,probabilities):
             if c['native_outcome'].get('route')=='R2_MEAN_SIGNATURE':
                 cells=p['policy_node_classes'];support=p['node_class_support'];node_weights=p['node_weights']
@@ -96,7 +117,7 @@ def operator(report, *, revision=4):
                     if F(mass)<=0:raise ValueError('HANDOFF_NONPOSITIVE_SIGNATURE_SUPPORT')
                     mean(F(prob)*F(w),kind='conditional_outcome_mean',unit=node,own=own,exposure=exposure,
                         study=p['study'],signature=p['signature'],target_fingerprint=p['target_fingerprint'],
-                        conditioning=dict(fixed_context=p['study']['context_reference']))
+                        conditioning=dict(fixed_context=p['study']['context_reference']),**measured)
                 continue
             # A mean-signature proof has a distinct operator. Do not turn it
             # into a full-assignment query with zero support.
@@ -106,7 +127,8 @@ def operator(report, *, revision=4):
             t=p['target']
             for node,w in zip(p['study']['node_order'],t['unit_weights']):
                 mean(F(prob)*F(w),kind='full_assignment_outcome_mean',unit=node,
-                    assignment=t['policy_assignment'],study=p['study'])
+                    assignment=t['policy_assignment'],study=p['study'],
+                    **({'source_context':c['source_context']} if 'source_context' in c else {}),**measured)
         return dict(mode='ESTIMATE_POINT',target=c['target'],queries=queries,
             operator_spec=dict(version='population-query/1',forms=[weights]),identified_functional=c['identified_functional'])
     if c.get('version')=='finite-mean-joint-1':
@@ -122,6 +144,15 @@ def operator(report, *, revision=4):
                     observed_assignment_probability=row['probability'],study=s['study']['value'])
         return dict(mode='ESTIMATE_SYMBOLIC_BOUNDS',target=e['problem']['target_description'],queries=queries,
             operator_spec=dict(version='symbolic-mean-operator/1',problem=e['problem'],certificate=c))
+    if c.get('kind')=='DAG_EVENT_CONTRAST' and c.get('status')=='POINT':
+        # Register the verified symbolic contrast; never evaluate its two
+        # endpoints using sample frequencies in the identification stage.
+        basis=c['distribution_certificate'].get('information_basis')
+        query=dict(id='population_joint',kind='population_joint_law',variables=c['graph']['nodes'])
+        if basis:query.update(numeric_value_available=False,observed_data=deepcopy(basis))
+        return dict(mode='REGISTER_CERTIFIED_FUNCTIONAL',target=deepcopy(c['target']),queries=[query],
+            operator_spec=dict(version='dag-event-contrast/1',functional=deepcopy(c['functional']),
+                graph=deepcopy(c['graph']),target=deepcopy(c['target']),output_kind='SYMBOLIC_FUNCTIONAL_ONLY'))
     if c.get('version') in ('dag-joint-id-1','dag-joint-id-2') and c.get('status')=='POINT':
         target=deepcopy(c['target']);query=dict(id='population_joint',kind='population_joint_law',variables=c['graph']['nodes'])
         if revision>=4:

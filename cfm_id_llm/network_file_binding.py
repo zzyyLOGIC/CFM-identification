@@ -4,6 +4,63 @@ import json
 from .network_files import NetworkFileError
 
 
+def _resolve(schema,node):
+    while '$ref' in node:node=schema['$defs'][node['$ref'].rsplit('/',1)[-1]]
+    if 'anyOf' in node:
+        node=next((x for x in node['anyOf'] if x.get('type')!='null'),node)
+        if '$ref' in node:return _resolve(schema,node)
+    return node
+
+
+def prepare_claim_request(request, network):
+    """Use the same file token in default source readers and bounded repairs.
+
+    Only the node and edge arrays may be referenced. No target, completeness,
+    direction or scientific premise is obtained from the token.
+    """
+    if network is None:return request,None
+    result=deepcopy(request);body=json.loads(result['user_prompt']);schema=body['output_schema']
+    fields=schema.get('properties',{});path=['network']
+    if 'updates' in fields:
+        fields=fields['updates'].get('properties',{});path=['updates','network']
+    if 'network' not in fields:return request,None
+    claim=_resolve(schema,fields['network']);value=claim.get('properties',{}).get('value')
+    if value is None:return request,None
+    graph=_resolve(schema,value)
+    if not {'nodes','edges'}<=graph.get('properties',{}).keys():return request,None
+    source_ids=[sid for sid,text in body['source_catalog'].items() if text==network.source()['text']]
+    if not source_ids:raise NetworkFileError('NETWORK_FILE_SOURCE_NOT_IN_REQUEST')
+    for field in ('nodes','edges'):
+        graph['properties'][field]={'anyOf':[graph['properties'][field],dict(type='object',additionalProperties=False,
+            required=['from_network'],properties={'from_network':dict(type='string',const=network.token)})]}
+    body['network_file_binding']=dict(reference=network.token,source_ids=source_ids,
+        node_count=len(network.nodes),edge_count=len(network.edges),scientific_approval=False,
+        instruction='network.value.nodes与network.value.edges可各用{"from_network":"reference的值"}引用本次文件；'
+            '若本轮是updates局部修正，该格式位于updates.network.value。程序按文件精确展开数组。'
+            '在network.evidence引用相应文件说明。不能以空数组或材料备注替代关系，也不能自行省略文件对象。'
+            'complete、undirected及有向网络的方向、目标和条件仍从原文分别读取，引用文件不批准这些声明。')
+    result['user_prompt']=json.dumps(body,ensure_ascii=False)
+    return result,dict(network=network,source_ids=source_ids,path=path)
+
+
+def expand_claim_answer(answer,binding):
+    if binding is None:return answer
+    result=deepcopy(answer);claim=result
+    for key in binding['path']:
+        if not isinstance(claim,dict) or key not in claim:return answer
+        claim=claim[key]
+    if not isinstance(claim,dict) or not isinstance(claim.get('value'),dict):return answer
+    value=claim['value'];net=binding['network']
+    references=[k for k in ('nodes','edges') if isinstance(value.get(k),dict)]
+    if not references:return answer
+    ids={e.get('source_id','').split('#L')[0] for e in claim.get('evidence',[]) if isinstance(e,dict)}
+    if not set(binding['source_ids']) & ids:raise NetworkFileError('NETWORK_FILE_CITATION_REQUIRED: /network/evidence')
+    for key in references:
+        if value[key]!={'from_network':net.token}:raise NetworkFileError('NETWORK_REFERENCE_STALE_OR_WRONG: /network/'+key)
+        value[key]=list(net.nodes) if key=='nodes' else [list(e) for e in net.edges]
+    return result
+
+
 def prepare(entry, network):
     if network is None or not entry.get('reader_id', '').startswith('NETWORK_'):
         return entry, None

@@ -7,7 +7,7 @@ This is source review, not a proof of the truth of a scientific premise.
 import json
 import re
 from typing import Literal
-from pydantic import Field
+from pydantic import Field, model_serializer
 from .population_ate_reading import Strict
 from . import joint_reading as source
 from .compact_study import digest
@@ -42,32 +42,42 @@ class Statement(Strict):
     evidence: list[source.Citation]
     explanation: str = Field(min_length=1)
     question: str | None
+    scope_nodes: list[str] | Literal['ALL_STUDY_NODES'] | None = Field(default=None,
+        description='适用的研究对象：全部对象填ALL_STUDY_NODES，只适用部分对象填其原编号列表。非对象范围的事实或未说明范围可为null；不能把部分对象扩大到全部。')
+
+    @model_serializer(mode='wrap')
+    def retain_legacy_shape(self,handler):
+        out=handler(self)
+        return {k:v for k,v in out.items() if k!='scope_nodes' or v is not None}
 
 class Review(Strict):
-    schema_version: Literal[1,2] = 1
+    schema_version: Literal[1,2,3] = 1
     binding: str
     scientific_approval: Literal[False]
     statements: list[Statement]
 
 RULES='''只根据原始文字和附件整理当前科学声明，输出合同JSON；不解题，不批准科学假设，不判断候选是否正确。
-schema_version=2。完整检查基本声明和下列交换性/充分性声明；一段原文确实包含多项时分别记录，各自保留准确引文。
+schema_version=3。完整检查基本声明和下列交换性/充分性声明；一段原文确实包含多项时分别记录，各自保留准确引文。
 CONSISTENCY：实际观察结果等于实际执行的完整安排下的潜在结果。它不是“两个完整安排具有相同本人/同伴状态时潜在结果相同”，后者只属于RESULT_SUFFICIENCY，不能互相引用代替。
 PRETREATMENT_NETWORK：关系在处理前确定且研究期间保持固定。FINITE_MEANS：所需条件均值存在且有限。这三项conditioning=NONE；与交换性、充分性分别核对。
+本清单记录原文采用态度，不把数学推论写成用户声明。若原文只给出结果的有限取值范围，保留该范围为DISTRIBUTION_FACT或OTHER；没有另行声明均值存在时，FINITE_MEANS为UNSTATED。是否能由范围推出有限均值交给后续数学检查，不能将这项推论记为用户ADOPTED，也不能用样本极值代替结果的定义范围。
 先核对关系的两个对象。资料中“各店是否使用相互独立”“给定人员配置后独立抽取”是实际安排的分布描述，记DISTRIBUTION_FACT；没有提到潜在结果，不能据此登记任何交换性。潜在结果是否只依赖本人和同伴状态，也不能由已知分布推得。
 每项声明拆开记录“关系是什么、给定什么、当前是否采用”。未声明可省略或记UNSTATED，不能写成不采用；只有UNSTATED可以没有引文。
 VECTOR_EXCHANGEABILITY：给定固定背景W，完整处理名单与各完整安排下的潜在结果独立。
 RESULT_SUFFICIENCY：对所有完整安排，本人及定义的同伴状态相同，潜在结果本身相同；仅均值相同不能填此项。conditioning=NONE表示这是状态充分性，不是给定协变量的交换性。
+这里“同伴状态”必须是原问题实际定义的同一汇总和参考对象。精确人数、是否至少一人、是否过半、具体身份不是同一个映射。针对另一映射的采用或拒绝保留OTHER，并在conditioning_definition写清该映射；不能仅因都叫“充分性”就复制到当前映射，也不能将拒绝一种映射视为明确拒绝另一种。当前映射未声明仍为UNSTATED，不因方法需要而推导采用状态。
 EXPOSURE_MEAN_EXCHANGEABILITY：本人/同伴状态下的潜在平均结果在给定条件下不随实际本人/同伴状态变化。必须区分：SHARED_B_AND_W是共同的处理前分层B；LOCAL_C_AND_W是每个对象本人的二元特征和全部邻居正特征计数C_i；FULL_X_AND_W是完整特征配置X。这三项不能互相推导或重复登记同一原句为多种声明。
 conditioning_definition用原文含义说明给定的对象；不得因所选方法需要B就把C_i改叫B。不是这三种声明的保留OTHER，不编造等价关系。
 明确采用ADOPTED；明确不采用NOT_ADOPTED；尚未决定PENDING。用户补充可以解决此前待定，但不能覆盖原文已有的明确矛盾。矛盾保留CONFLICT并给一句易答问题；PENDING可附候选问题，是否需向用户询问由方法条件检查决定，不能为无关的未知条件增加追问；其他状态question=null。
-同一声明只留当前一项状态，引用实际支持它的原文。全部引用使用给定#L片段编号，可省略quote。
+同一声明在同一对象范围内只留当前一项状态；不同对象分别采用或不采用时，必须分条记录scope_nodes，不是矛盾。对RESULT_SUFFICIENCY及各种交换性，明确采用或拒绝时必须给scope_nodes：全部研究对象为ALL_STUDY_NODES，部分对象为原编号列表；不得按目标需要扩大。基本条件和其他资料若未限定对象范围可为null。引用实际支持它的原文。全部引用使用给定#L片段编号，可省略quote。
 只否认推导依据、没有另行采用或拒绝时记NOT_INFERRED；它不授予也不拒绝科学许可。'''+ '\n'+DECLARATION_STATUS_GUIDANCE
 
 def binding(case,reading):return digest(['observational-condition-evidence/1',case,reading])
 
 def request(case,reading):
     schema=Review.model_json_schema()
-    schema['properties']['schema_version']['const']=2
+    schema['properties']['schema_version']['const']=3
+    schema['$defs']['Statement']['required']=list(dict.fromkeys([*schema['$defs']['Statement']['required'],'scope_nodes']))
     schema['required']=list(dict.fromkeys([*schema['required'],'schema_version']))
     schema['properties']['binding']['const']=binding(case,reading)
     schema['$defs']['Citation']['properties']['source_id']['enum']=list(source.sources(case))
@@ -97,9 +107,11 @@ def check(case,reading,raw):
     # Preserve historical receipt bytes and confirmation bindings. New source
     # requests require v2; replaying v1 never fabricates a new basic audit.
     if 'schema_version' not in raw:receipt.pop('schema_version')
-    signatures={**SIGNATURES,**BASIC_SIGNATURES} if version==2 else SIGNATURES
+    signatures={**SIGNATURES,**BASIC_SIGNATURES} if version>=2 else SIGNATURES
     if receipt['binding']!=binding(case,reading):raise ValueError('CONDITION_EVIDENCE_STALE')
     indexed={}
+    universe=reading['facts']['study']['nodes']
+    from . import condition_scope_inventory as scopes
     for s in receipt['statements']:
         s['evidence']=source.resolve_evidence(case,s['evidence'])
         if s['status']=='NOT_ADOPTED':
@@ -115,17 +127,27 @@ def check(case,reading,raw):
             raise ValueError('CONDITIONING_DEFINITION_REQUIRED')
         key=(s['kind'],s['conditioning'])
         if key in signatures.values():
-            if key in indexed:raise ValueError('CONDITION_EVIDENCE_DUPLICATE_CURRENT_STATEMENT')
-            indexed[key]=s
+            if version<3 and key in indexed:raise ValueError('CONDITION_EVIDENCE_DUPLICATE_CURRENT_STATEMENT')
+            if version>=3 and key in SIGNATURES.values() and s['status'] in ('ADOPTED','NOT_ADOPTED') and s.get('scope_nodes') is None:
+                raise ValueError('CONDITION_EVIDENCE_OBJECT_SCOPE_REQUIRED')
+            indexed.setdefault(key,[]).append(s)
+    for rows in indexed.values():scopes.validate_rows(rows,universe)
     findings=[]
     for code,key in signatures.items():
         candidate=reading['facts']['assumptions'][code]
-        s=indexed.get(key);status=s['status'] if s else 'UNSTATED'
+        # A false declaration with no adopted-object list says this study does
+        # not use the assumption for its target. It does not claim a refusal
+        # about every non-evaluated object in the relationship file. Positive
+        # declarations still require their entire explicit scope to match.
+        default_objects=(reading['facts']['target']['population'] or universe) if (
+            code in SIGNATURES and candidate['value'] is False and not candidate.get('covered_nodes')) else None
+        s=scopes.select(indexed.get(key,[]),candidate,universe,default_objects=default_objects)
+        status=s['status'] if s else 'UNSTATED'
         expected={'ADOPTED':True,'NOT_ADOPTED':False,'NOT_INFERRED':None,'PENDING':None,'UNSTATED':None,'CONFLICT':None}[status]
         conflict=status=='CONFLICT'
         verdict='NEEDS_CLARIFICATION' if conflict else 'MATCH' if candidate['value'] is expected else 'READING_ERROR'
         citation_disagreement=False
-        if version==2 and verdict=='MATCH' and expected is not None:
+        if version>=2 and verdict=='MATCH' and expected is not None:
             from . import observational_effect_source
             claimed=observational_effect_source.fields(case,reading)['facts.assumptions.'+code]['evidence']
             def overlaps(a,b):
@@ -164,4 +186,25 @@ def check(case,reading,raw):
         if duplicates:
             findings.append(dict(field='coverage',verdict='READING_ERROR',evidence=duplicates,
                 reason='额外限制引用的原句在独立声明清单中只对应已有条件字段。请核对是否重复放置：尚未决定、未说明或不据此推断须保留在对应条件，不是另一个额外约束。若原文另有真实限制，应完整保留并在独立清单中明确其不同含义；不能直接删除或批准。',question=None))
+    # An unadopted, otherwise unnamed simplification is retained in the source
+    # record without becoming an active mathematical restriction. It still
+    # needs a separately read refusal; the full audit checks its exact meaning.
+    # Named required assumptions remain subject to the checks above.
+    notes=reading['facts'].get('not_adopted_declarations',[])
+    if notes:
+        from . import observational_effect_source
+        catalog=observational_effect_source.fields(case,reading)
+        for i,note in enumerate(notes):
+            field=f'facts.not_adopted_declarations.{i}'
+            evidence=catalog[field]['evidence']
+            def same_passage(a,b):
+                root=lambda x:re.sub(r'#L\d+$','',x['source_id'])
+                left=a['quote'].replace('\r\n','\n').replace('\r','\n').strip()
+                right=b['quote'].replace('\r\n','\n').replace('\r','\n').strip()
+                return root(a)==root(b) and bool(left and right) and (left in right or right in left)
+            refusals=[x for x in receipt['statements'] if x['status']=='NOT_ADOPTED'
+                and any(same_passage(a,b) for a in evidence for b in x['evidence'])]
+            findings.append(dict(field=field,verdict='MATCH' if refusals else 'READING_ERROR',
+                evidence=evidence,reason=('独立清单保留了同一来源中的明确不采用声明；不新增采用条件。' if refusals else
+                '独立来源清单未确认该来源中的明确不采用声明；不能将已采用限制、未知状态或政策禁令移入附注。'),question=None))
     return receipt,findings

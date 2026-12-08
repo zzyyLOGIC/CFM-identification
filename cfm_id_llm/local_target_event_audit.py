@@ -33,6 +33,7 @@ def augment(request, reading):
     request['system_prompt']+='''
 另按schema输出local_target_event_version、local_target_events，每问恰好一条。先独立读该问的原句及明确适用的共同说明，再核对候选两端；不可按候选或另一问倒填。
 first_own/second_own是本人的两种处理状态；first_exposure/second_exposure是该问实际指定的同伴状态。自己开与不开只确定own，不决定exposure。说明“有邻居开记1”只是编码定义，不能推出每问都限定邻居状态为1；第一问的限定也不自动适用于第二问。
+减去方向还要按本问的结果含义核对：问节省或减少多少时通常是原方案减新方案；问新方案相对原方案的变化时是新减旧，不固定为own=1减own=0。
 peer_basis：本问明确指定用THIS_QUESTION；原文明确共同适用或明确反向比较同一对情形用EXPLICIT_SHARED；没说用NOT_STATED，非局部状态目标用NOT_APPLICABLE，相互矛盾用CONFLICTING。后面三种的exposure字段均留null。引用本问及适用范围的原句，不引用别问作为本问依据。
 已知own但同伴状态未知时，源分解可保留own，候选first/second可留null（当前Arm合同不能填半个事件），原问必须保留。候选填写任何没有原文支持的状态，判READING_ERROR并重读，不默认批准，也不要求用户认可模型猜测。已明确超出入口范围的目标也不能编造两端或删去原问；由规划器解释已知边界，不为用不到的字段追问。
 '''

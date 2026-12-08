@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Causal-IDFM · Identification</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css"><script src="/vendor/katex/katex.min.js" defer></script><script src="/model-math.js" defer></script><script src="/symbolic-bounds.js" defer></script><script src="/app.js" defer></script><script src="/input-files.js" defer></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Causal-IDFM · Identification</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css"><script src="/vendor/katex/katex.min.js" defer></script><script src="/model-math.js" defer></script><script src="/symbolic-bounds.js" defer></script><link rel="stylesheet" href="/condition-comparison.css"><script src="/condition-catalog.js" defer></script><script src="/condition-values.js" defer></script><script src="/condition-comparison.js" defer></script><script src="/app.js" defer></script><script src="/input-files.js" defer></script></head>
 <body><header><a class="brand" href="/">Causal<span>IDFM</span><small>CAUSAL IDENTIFICATION</small></a><nav>业务问题 <span>·</span> <a href="/math-library">数学库</a></nav><span id="connection" class="tag">正在连接本地服务</span></header>
 <main><div class="intro"><div class="eyebrow">因果识别</div><h1>因果分析</h1><p>输入研究问题和数据说明，查看识别公式、界限和所需假设。</p></div>
 <section id="identification-help" class="identification-purpose" aria-labelledby="identification-purpose-title"><h2 id="identification-purpose-title">有了数据，为什么还需要因果识别？</h2><p>即使有无限多同类数据，因果效果也未必能唯一确定。识别先检查这一点，给出公式或界限；估计再用实际数据计算数值。</p></section>
@@ -30,7 +30,7 @@
 <div class="paired"><label>工作表<select id="table-sheet"></select></label><label>表头在第几行<input id="table-header" type="number" min="1" value="1"></label></div><button id="table-refresh" type="button" class="secondary">更新预览</button><div id="table-preview"></div>
 <p>请确认处理变量、结果变量和其他特征对应哪些列。试点如何分配处理，仍需在研究方案中说明。</p>
 <div class="paired"><label>对象编号列<select id="map-id"></select></label><label>实际处理列<select id="map-treatment"></select></label><label>结果列<select id="map-outcome"></select></label><label>时期列（可选；本次只读一个时期）<select id="map-period"></select></label></div>
-<label>数值特征列（可多选）<select id="map-features" multiple size="5"></select></label>
+<label>数值特征列（可选，可多选）<select id="map-features" multiple size="5"></select></label>
 <div class="paired"><label>原表哪个值代表启用<input id="map-on" placeholder="例如：1 或 是"></label><label>哪个值代表未启用<input id="map-off" placeholder="例如：0 或 否"></label></div>
 <label>结果缺失的标记（空白已算缺失；其他标记用英文逗号分隔）<input id="map-missing" placeholder="例如：NA,未回访"></label>
 <div class="paired"><label>处理含义<input id="map-treatment-text" placeholder="例如：试点周是否启用经营助手"></label><label>结果含义、单位<input id="map-outcome-text" placeholder="例如：试点周经营评分，分，越高越好"></label></div>

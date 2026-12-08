@@ -57,6 +57,20 @@ def test_distinct_subgroups_weights_and_direction_replay(tmp_path):
     assert not flow.replay(c,d,r)
 
 
+def test_browser_integral_number_roundtrip_keeps_native_replay(tmp_path):
+    import json
+    c,d,table,s=fixture(tmp_path);p=planned(c,d,s,table)
+    r=entry.complete(c,p,approved(p))
+    # JSON.parse/stringify in a browser turns 1.0 into 1. Mimic that wire
+    # behavior independently of the replay comparison's implementation.
+    browser=json.loads(json.dumps(r),parse_float=lambda x:int(float(x)) if float(x).is_integer() else float(x))
+    assert flow.replay(c,d,browser)
+    mutated=deepcopy(browser)
+    part=mutated['joint_entry']['parts'][0]
+    part['native_evidence']['source_batch']['anchor']['task']['identification_spec']['variable_domains']['treatment']['upper']=2
+    assert not flow.replay(c,d,mutated)
+
+
 def test_one_post_treatment_subgroup_does_not_borrow_other_certificate(tmp_path):
     c,d,table,s=fixture(tmp_path);s['targets'][1]['value']['fixed_before_assignment']=False
     p=planned(c,d,s,table);r=entry.complete(c,p,approved(p))

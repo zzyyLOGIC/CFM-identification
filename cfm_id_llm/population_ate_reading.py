@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from cfm_id_llm.compact_study import digest
 
 VERSION = "population-ate-reading/1"
@@ -68,12 +68,24 @@ class OtherInformation(Claim[str]):
     kind: Literal["POPULATION_OBJECT", "STRUCTURE", "DESIGN_COMPONENT"]
 
 
+class PopulationCell(Strict):
+    treatment: StrictInt = Field(ge=0,le=1)
+    outcome: StrictInt = Field(ge=0,le=1)
+    probability: str
+
+
+class PopulationTable(Strict):
+    cells: list[PopulationCell]
+    complete: bool | None
+
+
 class Reading(Strict):
     family: Claim[Literal["PLAIN_ATE", "OTHER", "UNKNOWN"]]
     target: Claim[Target]
     outcome_domain: Claim[Domain]
     design: Claim[Design]
     information: Claim[Information]
+    population_table: Claim[PopulationTable | None] | None = Field(default=None, description="原文明示的精确0/1处理、0/1结果联合总体概率表；不是样本频数或模型推算值。未给表填null，不为只求公式新增追问。")
     conditions: list[Condition]
     other_information: list[OtherInformation]
 
@@ -98,10 +110,11 @@ READ = """只从原文恢复一份研究规格，不回答数学题、不批准�
 按所附schema输出一个JSON，不添加公式或识别结论。family及每个事实块都用evidence逐字引用原文，包含必要上下文。
 target保留人群、比较方向、原来的0/1编码、结果定义和时期。没有说明的字符串留空，方向或输出需求用UNKNOWN；不得替换范围或重编码以凑适用条件。
 conditional表示目标是否额外按特征条件或分层求效应，不表示是否采用科学前提。明确对所列整个人群求整体平均、没有另一个分层目标时为false；明确要求固定特征条件或分层效应时为true；目标范围确有歧义才用null。不能仅因原文没有写“无条件”或“不分层”就留null。
-evidence.source_id必须取source_catalog内部的实际键（见valid_source_ids），不能填外层容器名source_catalog。输出顶层只含schema要求的七个字段；重读时仍输出完整Reading，不包进reading或answer，也不回传输入schema或reading_feedback_not_evidence。
+evidence.source_id必须取source_catalog内部的实际键（见valid_source_ids），不能填外层容器名source_catalog。输出顶层只含schema规定的字段；重读时仍输出完整Reading，不包进reading或answer，也不回传输入schema或reading_feedback_not_evidence。
 outcome_domain只记录结果本身的取值域；样本最大最小不是总体取值上下界。numeric表示实数值的评分、金额等，不宣称分布连续或存在密度；未说明整数/小数不妨碍记录已给的数值界。continuous仅是兼容写法，含义与numeric相同。无界用null；分类值须保留。binary=0/1；附加限制排除其中一个值时也须记录上下界/取值限制，不能只写binary。
 design是实际处理的产生规则，不是未来要比较的政策；RANDOMIZED只用于实际处理随机分配，probability是同一目标人群已知的共同处理概率（数字或分数），不是样本处理比例。未给概率留null，别默认一半。邀请随机不能当实际处理随机。
 information的POPULATION_JOINT只表示明确可用的处理与结果联合总体分布（符号式也可以）；样本、经验频数不升级为总体分布。matches_target检查对象、时期和变量是否对应原问。
+population_table只保留原文已给的精确总体概率（可为分数），明确引用来源。完整0/1表含四格，包括明确的零，不隐式补零或重新归一化；保持实际处理编码。表已表达的资料不重复填other_information，样本绝不能放入此表。
 conditions必含consistency（实际结果对应实际处理）、no_interference（一个对象不受别人处理影响）、finite_conditional_first_moments（本题涉及均值存在且有限），各恰好一次。未说明用UNKNOWN，不替用户采用；有界域蕴含均值存在由程序处理，不伪造用户声明。
 另外每条真实额外科学条件都单列code=extra，原句包括采用态度、范围和否定词。ADOPTED=明确本次采用；NOT_ADOPTED=明确不依赖，并非断言为假；UNDECIDED=尚未决定、提议未批准；CONTRADICTED=明确断言条件不成立或材料冲突。不得把未决定转成不采用，也不得遗漏待定/拒绝条件。已知随机设计和结果域不重复放进extra。
 other_information仅保留本合同尚不能表达、实际存在的额外组成：POPULATION_OBJECT=另一总体分布/算子；STRUCTURE=因果图或调整结构；DESIGN_COMPONENT=design未能表示的复杂分配限制。不得重复已在design记录的独立等概率抽签，也不放入“没有其他限制”等不存在性说明；此类原话仍留在完整原材料，由coverage核对。科学条件及不采用/待定态度都在conditions。空列表不等于原文已声明信息闭合。
@@ -149,6 +162,7 @@ def check_citations(items, catalog):
 def inspect(case, raw):
     reading = Reading.model_validate(raw)
     value = reading.model_dump(mode="json")
+    if "population_table" not in raw:value.pop("population_table",None)
     catalog = sources(case)
     def visit(x):
         if isinstance(x, dict):
@@ -177,6 +191,7 @@ def inspect(case, raw):
 
 def audit_fields(reading):
     fields={k:reading[k] for k in ("family", "target", "outcome_domain", "design", "information")}
+    if "population_table" in reading:fields["population_table"]=reading["population_table"]
     for k in ("conditions", "other_information"):
         fields.update({f"{k}.{i}":v for i,v in enumerate(reading[k])})
     fields["coverage"]={"question":"是否遗漏额外条件、采用态度、其他信息、范围或目标？", "candidate":reading}
@@ -221,7 +236,7 @@ def check_audit(case, reading, raw):
             raise ValueError("POPULATION_ATE_READING_AUDIT_INVALID")
         check_citations(finding["evidence"],sources(case))
         value=fields[finding["field"]]
-        if value.get("evidence") and not finding["evidence"]:
+        if isinstance(value,dict) and value.get("evidence") and not finding["evidence"]:
             raise ValueError("POPULATION_ATE_READING_AUDIT_EVIDENCE_REQUIRED")
         if finding["verdict"]=="NEEDS_CLARIFICATION":
             if not isinstance(finding["question"],str) or not finding["question"].strip():

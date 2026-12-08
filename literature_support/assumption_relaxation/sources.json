@@ -1,0 +1,421 @@
+{
+  "schema_version": "assumption-relaxation-readings/1",
+  "updated_on": "2026-12-03",
+  "purpose": "Versioned source/implementation evidence, not a runtime registry or scientific approval",
+  "catalog_path": "../catalog.json",
+  "implementation_paths_relative_to": "modules/identification",
+  "papers_redistributed": false,
+  "records": [
+    {
+      "id": "boyd_vandenberghe_duality_lecture",
+      "catalog_source_id": null,
+      "authors": ["Stephen Boyd", "Lieven Vandenberghe"],
+      "title": "Convex Optimization — 5. Duality",
+      "publication": "Author lecture slides accompanying Convex Optimization",
+      "read_url": "https://see.stanford.edu/materials/lsocoee364a/05Duality.pdf",
+      "read_version": "Stanford Engineering Everywhere author-hosted PDF, 30 pages",
+      "locators": ["Slide 5–3: lower bound property", "Slide 5–5: standard form LP"],
+      "reviewed_on": "2026-12-03",
+      "supports": "Nonnegative weighted inequalities and dual feasibility give valid bounds for every primal feasible value; a feasible primal optimizer at a probability endpoint is not required for weak duality.",
+      "does_not_support": "No causal identification, network sharpness, scientific assumption adoption or inferred numeric population means. The shared-probability transformation and its scope are specified separately by the project.",
+      "implementation_paths": ["research_partial/constrained_probability_bounds.py", "research_partial/JOINT_PROBABILITY_MEAN_CONSTRAINTS_ZH.md"],
+      "read_scope": "Specified primary-author lecture pages; not a claim to have audited the whole book",
+      "scientific_approval": false,
+      "copy_handling": "Link, metadata and original implementation explanation only; PDF not redistributed"
+    },
+    {
+      "id": "leung2022",
+      "catalog_source_id": null,
+      "authors": [
+        "Michael P. Leung"
+      ],
+      "title": "Causal Inference Under Approximate Neighborhood Interference",
+      "publication": "Econometrica 90(1):267–293 (2022)",
+      "doi": "10.3982/ECTA17841",
+      "publication_url": "https://doi.org/10.3982/ECTA17841",
+      "read_version": "arXiv:1911.07085v4; author manuscript dated 2021-11-04",
+      "locators": [
+        "Section 2, equation (4), PDF pp.5–6",
+        "Section 3, ANI assumption and theorem statements (not all proofs)",
+        "Section 5.1, PDF pp.18–19; block randomization also noted in footnote 4"
+      ],
+      "supports": "设计平均目标可容纳暴露标签之外的干扰；五校应用规定名单、分层抽签和提名暴露。",
+      "does_not_support": "不能从标签自动补暴露充分性；独立分配下的渐近定理不能未经核对移作固定名额推断。论文不提供本项目的标量均值偏差δ。",
+      "relation": "Original empirical target/design; project sensitivity scenario is separate.",
+      "implementation_paths": [
+        "research_partial/LEUNG_CONDITION_COMPARISON_ZH.md",
+        "cfm_id/directed_event_solver.py"
+      ],
+      "reviewed_on": "2026-11-29",
+      "read_scope": "selected_full_text_sections",
+      "full_text_verified": false,
+      "scientific_approval": false,
+      "article_type": "research_article",
+      "read_url": "https://arxiv.org/pdf/1911.07085v4",
+      "cached_copy_sha256": "a6ce923b22b843d3246123fb853680f01dd49f57047c789f8b5883fe036f9069",
+      "cached_copy_bytes": 505126,
+      "copy_handling": "Local audit cache only; not distributed in this repository"
+    },
+    {
+      "id": "centola2010",
+      "catalog_source_id": null,
+      "authors": [
+        "Damon Centola"
+      ],
+      "title": "The Spread of Behavior in an Online Social Network Experiment",
+      "publication": "Science 329:1194–1197 (2010)",
+      "doi": "10.1126/science.1185231",
+      "publication_url": "https://doi.org/10.1126/science.1185231",
+      "read_version": "Author-hosted Science supporting online material; cache fingerprint pinned",
+      "locators": [
+        "Supplement printed pp.1–2 (PDF pp.2–3): allocation and controlled contacts",
+        "Supplement printed p.9 (PDF p.10): outcome definition",
+        "Supplement printed p.10 (PDF p.11): Table S1"
+      ],
+      "supports": "原随机协议、受控网络联系和六组配对的采用比例汇总；本次复现沿用原定义。",
+      "does_not_support": "未规定本项目δ数值；不能还原个人数据或把网络隔离当成已验证的所有现实接触事实。",
+      "relation": "Empirical protocol/table; hypothetical sensitivity parameter is project-defined.",
+      "implementation_paths": [
+        "research_partial/materials/centola2010_sources.json",
+        "research_partial/network_mean_sensitivity.py"
+      ],
+      "reviewed_on": "2026-11-29",
+      "read_scope": "selected_full_text_sections",
+      "full_text_verified": false,
+      "scientific_approval": false,
+      "article_type": "research_article",
+      "read_url": "https://ndg.asc.upenn.edu/wp-content/uploads/2016/04/Centola-2010-Science-Supporting_Materials.pdf",
+      "cached_copy_sha256": "b97390b5ed34b4520b542b6a2d376862f72be92cffd2d964846158558952e7a4",
+      "cached_copy_bytes": 497326,
+      "copy_handling": "Local audit cache only; not distributed in this repository"
+    },
+    {
+      "id": "savje2024",
+      "catalog_source_id": "savje_exposure_definitions",
+      "authors": [
+        "Fredrik Sävje"
+      ],
+      "title": "Causal inference with misspecified exposure mappings: separating definitions and assumptions",
+      "publication": "Biometrika 111(1):1–15 (2024); online 2023",
+      "doi": "10.1093/biomet/asad019",
+      "publication_url": "https://academic.oup.com/biomet/article-abstract/111/1/1/7078801",
+      "read_version": "arXiv:2103.06471v2; PDF dated 2023-03-14 (arXiv listing 2023-03-13)",
+      "locators": [
+        "Introduction, PDF pp.1–2",
+        "Section 4.3, Definition 1, PDF pp.7–8"
+      ],
+      "supports": "区分暴露作为目标定义与暴露概括全部因果结构；期望暴露效应按分配设计平均。",
+      "does_not_support": "误差弱依赖的估计论不能自动变成有限总体的δ敏感性界，也不说明任意固定政策可识别。",
+      "relation": "Conceptual distinction; not a theorem for the project LP adapter.",
+      "version_note": "Do not substitute the author-site 2019 draft or use its page numbers for this 2023 v2 reading.",
+      "implementation_paths": [
+        "docs/DIRECTED_EVENT_CONTRACT_ZH.md",
+        "research_partial/NETWORK_MEAN_CONDITION_PROJECTION_ZH.md"
+      ],
+      "reviewed_on": "2026-11-29",
+      "read_scope": "selected_full_text_sections",
+      "full_text_verified": false,
+      "scientific_approval": false,
+      "article_type": "research_article",
+      "read_url": "https://arxiv.org/pdf/2103.06471v2",
+      "cached_copy_sha256": "b6d534f256fb3d2436e5ca7e38f816a6b1b4ab0b81e2600cfa774d7e240c5038",
+      "cached_copy_bytes": 1001097,
+      "copy_handling": "Local audit cache only; not distributed in this repository"
+    },
+    {
+      "id": "aronow_samii2017",
+      "catalog_source_id": "aronow_samii2017_interference",
+      "authors": [
+        "Peter M. Aronow",
+        "Cyrus Samii"
+      ],
+      "title": "Estimating Average Causal Effects Under General Interference, with Application to a Social Network Experiment",
+      "publication": "Annals of Applied Statistics 11(4):1912–1947 (2017)",
+      "doi": "10.1214/16-AOAS1005",
+      "publication_url": "https://doi.org/10.1214/16-AOAS1005",
+      "read_version": "arXiv:1305.6156v4 (2018-06-20); post-publication author version",
+      "locators": [
+        "Section 4, Condition 1, PDF p.8",
+        "Section 8, exposure misspecification, PDF p.20"
+      ],
+      "supports": "正确暴露条件约束个体潜在结果；不只是要求某些均值相等。",
+      "does_not_support": "不能用该条件替代当前较弱的边际均值充分性，亦不能据此声称当前均值外界对完整网络模型锐。",
+      "relation": "Stronger structural condition than the implemented marginal mean relation.",
+      "implementation_paths": [
+        "research_partial/network_mean_projection.py",
+        "research_partial/local_condition_variants.py"
+      ],
+      "reviewed_on": "2026-11-29",
+      "read_scope": "selected_full_text_sections",
+      "full_text_verified": false,
+      "scientific_approval": false,
+      "article_type": "research_article",
+      "read_url": "https://arxiv.org/pdf/1305.6156v4",
+      "cached_copy_sha256": "0e90860ec951314c117b018ae76acb5adb1c476aec0516315c4d6c34bc6cccbb",
+      "cached_copy_bytes": 1031502,
+      "copy_handling": "Local audit cache only; not distributed in this repository"
+    },
+    {
+      "id": "manski2013",
+      "catalog_source_id": "manski2013_social_interactions",
+      "authors": [
+        "Charles F. Manski"
+      ],
+      "title": "Identification of treatment response with social interactions",
+      "publication": "Econometrics Journal 16(1):S1–S23 (2013)",
+      "doi": "10.1111/j.1368-423X.2012.00368.x",
+      "publication_url": "https://academic.oup.com/ectj/article-abstract/16/1/S1/5060206",
+      "read_version": "Published article PDF (third-party-hosted copy); fingerprint pinned",
+      "locators": [
+        "Section 2.1, printed S4–S5 / PDF pp.4–5, equations (2.1)–(2.3)"
+      ],
+      "supports": "常数处理反应把完整安排按反应等价类限制；同时保留已观测和未观测部分。",
+      "does_not_support": "项目的均值等式／顺序是明确特化，不等于逐结果限制。式(2.3)的δ表示分布，不能与页面偏差上限混同。",
+      "relation": "Structural/identification background; project mean constraints require their own contract.",
+      "implementation_paths": [
+        "research_partial/network_mean_projection.py",
+        "docs/MEAN_ORDER_RESEARCH_ZH.txt"
+      ],
+      "reviewed_on": "2026-11-29",
+      "read_scope": "selected_full_text_sections",
+      "full_text_verified": false,
+      "scientific_approval": false,
+      "article_type": "research_article",
+      "read_url": "https://www.treatment-effects.com/Manski-2013.pdf",
+      "cached_copy_sha256": "9f1192618c324d58f2480112557e7ea60c0ebdf53ea44824e31479e8b5c99293",
+      "cached_copy_bytes": 618971,
+      "copy_handling": "Local audit cache only; not distributed in this repository"
+    },
+    {
+      "id": "forastiere2021",
+      "catalog_source_id": "forastiere_airoldi_mealli2021_network",
+      "authors": [
+        "Laura Forastiere",
+        "Edoardo M. Airoldi",
+        "Fabrizia Mealli"
+      ],
+      "title": "Identification and Estimation of Treatment and Interference Effects in Observational Studies on Networks",
+      "publication": "Journal of the American Statistical Association 116(534):901–918 (2021)",
+      "doi": "10.1080/01621459.2020.1768100",
+      "publication_url": "https://doi.org/10.1080/01621459.2020.1768100",
+      "read_version": "arXiv:1609.06245v4 (2018-03-30), not the final published version",
+      "locators": [
+        "Assumptions 1–3; Theorem 1 and equation (7), PDF pp.13–14",
+        "Section 6, PDF pp.27–28: real networks/covariates with generated treatments/outcomes"
+      ],
+      "supports": "邻域干扰下本人与邻居处理的联合无混杂及局部调整目标；须保留调整变量、人群及支持。",
+      "does_not_support": "不是完整安排无混杂的统一证明；不能声称模拟处理和结果来自真实实验。正式版定理编号未据此核定。",
+      "relation": "Local adjustment theory and semi-synthetic benchmark; not all-policy coverage.",
+      "implementation_paths": [
+        "research_partial/local_condition_variants.py",
+        "literature_support/routes/network_r3_standardization.json",
+        "research_partial/adjusted_local_bounds.py",
+        "research_partial/ADJUSTED_LOCAL_BOUNDS_ZH.md"
+      ],
+      "reviewed_on": "2026-11-29",
+      "read_scope": "selected_full_text_sections",
+      "full_text_verified": false,
+      "scientific_approval": false,
+      "article_type": "research_article",
+      "read_url": "https://arxiv.org/pdf/1609.06245v4",
+      "cached_copy_sha256": "d9fb14e9087178daaba8c65ebd3ce7b016410f2e17a429f1b16e5b5fcd67aa72",
+      "cached_copy_bytes": 1875780,
+      "copy_handling": "Local audit cache only; not distributed in this repository",
+      "additional_readings": [
+        {
+          "reviewed_on": "2026-12-01",
+          "read_scope": "selected_full_text_sections",
+          "full_text_verified": false,
+          "scientific_approval": false,
+          "reading_method": "Browser full-text PDF, no redistributed paper or new scientific approval",
+          "read_url": "https://arxiv.org/pdf/1609.06245v4",
+          "read_version": "arXiv:1609.06245v4, author version 2018-03-30",
+          "locators": [
+            "Assumptions 1 and 2, PDF pp.7–9; Section 2.4, PDF pp.10–11"
+          ],
+          "supports": "明确暴露潜在结果依赖一致性和暴露充分性；说明为什么撤去充分性后不能保持同一个状态目标。",
+          "does_not_support": "不直接给出本项目分层有限节点一致性外界，也不证明完整网络模型的锐性。"
+        }
+      ]
+    },
+    {
+      "id": "richardson2014",
+      "catalog_source_id": null,
+      "authors": [
+        "Amy Richardson",
+        "Michael G. Hudgens",
+        "Peter B. Gilbert",
+        "Jason P. Fine"
+      ],
+      "title": "Nonparametric Bounds and Sensitivity Analysis of Treatment Effects",
+      "publication": "Statistical Science 29(4):596–618; issue date 2014-11, PMC final-edited metadata 2015-01-15",
+      "doi": "10.1214/14-STS499",
+      "publication_url": "https://doi.org/10.1214/14-STS499",
+      "read_version": "PMC author manuscript, PMC4317325; HTML accessed 2026-11-29",
+      "read_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC4317325/",
+      "locators": [
+        "Section 2.1, equations (1)–(3)",
+        "Section 2.2, equations (4)–(5)"
+      ],
+      "article_type": "review",
+      "supports": "综述一致性分解、有界结果的Robins–Manski界以及均值独立与独立性的区别。",
+      "does_not_support": "该节假定单位间无干扰；网络应用必须说明单位与隔离。不能把可代入端点当成置信区间。",
+      "relation": "Review of underlying Robins (1989)/Manski (1990) results; project specialization is separate.",
+      "implementation_paths": [
+        "research_partial/network_mean_sensitivity.py",
+        "research_partial/directed_mean_comparison.py",
+        "research_partial/adjusted_local_bounds.py",
+        "research_partial/ADJUSTED_LOCAL_BOUNDS_ZH.md"
+      ],
+      "reviewed_on": "2026-11-29",
+      "read_scope": "selected_full_text_sections",
+      "full_text_verified": false,
+      "scientific_approval": false,
+      "cached_copy_sha256": null,
+      "copy_handling": "Read HTML; no archived copy claimed",
+      "additional_readings": [
+        {
+          "reviewed_on": "2026-12-01",
+          "read_scope": "selected_full_text_sections",
+          "full_text_verified": false,
+          "scientific_approval": false,
+          "reading_method": "Browser full-text PDF, no redistributed paper or new scientific approval",
+          "read_url": "https://arxiv.org/pdf/1503.01598",
+          "read_version": "arXiv:1503.01598v1 (5 March 2015), journal reprint",
+          "locators": [
+            "Section 2.1, equations (1)–(3), PDF pp.2–3",
+            "Section 2.2, equations (4)–(5), PDF p.3"
+          ],
+          "supports": "一致性分解、0–1潜在结果的最坏情形界、均值独立性与点识别的关系。",
+          "does_not_support": "该节原设定含无单位间干扰。当前网络状态的条件化推导另行列出，只宣称外界；不移用其一般网络锐性或样本置信结论。"
+        },
+        {
+          "reviewed_on": "2026-12-02",
+          "read_scope": "selected_full_text_sections",
+          "full_text_verified": false,
+          "scientific_approval": false,
+          "reading_method": "Read indexed arXiv HTML and PDF text; PMC direct access returned reCAPTCHA this round; no local paper copy claimed",
+          "read_url": "https://arxiv.org/pdf/1503.01598",
+          "read_version": "arXiv:1503.01598v1 (5 March 2015), journal reprint",
+          "locators": [
+            "Section 2.1, PDF pp.2–3: finite bounded potential outcomes and affine rescaling to the unit interval",
+            "Section 2.5, PDF pp.5–6: covariate adjustment",
+            "Section 7 opening: identification bounds versus sampling uncertainty"
+          ],
+          "supports": "一般有界结果可按既定取值范围作仿射归一；项目以同一一致性分解直接保留原单位，并按原人口质量组合条件均值。",
+          "does_not_support": "不能把样本极值当潜在结果界；不能证明用户引文的科学含义，不能将无干扰锐界直接推广为网络锐界。当前连续结果转换是条件均值外界，不是新增定理或置信区间。",
+          "implementation_paths": [
+            "research_partial/bounded_outcome_condition.py",
+            "research_partial/adjusted_local_bounds.py",
+            "research_partial/ADJUSTED_LOCAL_BOUNDS_ZH.md"
+          ]
+        },
+        {
+          "reviewed_on": "2026-12-03",
+          "read_scope": "selected_full_text_sections",
+          "full_text_verified": false,
+          "scientific_approval": false,
+          "read_url": "https://arxiv.org/pdf/1503.01598v1",
+          "read_version": "arXiv:1503.01598v1, journal reprint",
+          "locators": [
+            "Section 2.1, equations (1)-(3), PDF pp.2-3"
+          ],
+          "supports": "Consistency decomposition with bounded counterfactual means.",
+          "does_not_support": "No general interference sharpness or partial-probability theorem is attributed to the paper.",
+          "implementation_derivation": "For a defined network state and p >= l, bounded m implies [p*m+(1-p)*L,p*m+(1-p)*U] is contained in [l*m+(1-l)*L,l*m+(1-l)*U]. Unknown p is not imputed as l. Product-event extrema use repeated one-coordinate affine endpoint optimization; wholly unspecified laws do not gain factorization.",
+          "implementation_paths": [
+            "research_partial/PARTIAL_ASSIGNMENT_INFORMATION_ZH.md",
+            "research_partial/partial_assignment_support.py"
+          ]
+        }
+      ],
+      "reading_updates": [
+        {
+          "reviewed_on": "2026-12-02",
+          "read_scope": "selected_full_text_sections",
+          "full_text_verified": false,
+          "scientific_approval": false,
+          "reading_method": "Read indexed text of author arXiv v1 PDF, pages 2–3",
+          "read_url": "https://arxiv.org/pdf/1503.01598",
+          "locators": [
+            "Section 2.1 equations (1)–(3), bounded-outcome paragraph",
+            "Section 2.2 equations (4)–(5)"
+          ],
+          "supports": "Full expectation decomposition, bounded outcomes, mean versus distributional independence.",
+          "does_not_support": "The source assumes no interference. Full-assignment network weighting is an explicit project adaptation, kept as an outer bound; no network sharpness or confidence claim.",
+          "implementation_paths": [
+            "research_partial/full_assignment_mean_projection.py",
+            "research_partial/FULL_ASSIGNMENT_CONDITION_BOUNDS_ZH.md"
+          ]
+        },
+        {
+          "reviewed_on": "2026-12-02",
+          "read_scope": "selected_full_text_sections",
+          "full_text_verified": false,
+          "scientific_approval": false,
+          "reading_method": "Read indexed author arXiv v1 PDF, pp. 2–3, including stated SUTVA boundary",
+          "read_url": "https://arxiv.org/pdf/1503.01598",
+          "locators": [
+            "Section 2.1 equations (1)–(3)",
+            "Section 2.2 equations (4)–(5)"
+          ],
+          "supports": "Consistency, total expectation and bounded outcomes support the explicit decomposition used by the project.",
+          "does_not_support": "No network arm-summary algorithm or sharpness theorem is claimed from this no-interference source. The project retains unknown assignment-specific means with an original conditional-weighted information equality; mixture components are not covariates.",
+          "implementation_paths": [
+            "research_partial/arm_summary_mean_projection.py",
+            "research_partial/ARM_SUMMARY_CONDITION_BOUNDS_ZH.md"
+          ]
+        }
+      ],
+      "zero_support_implementation_review": {
+        "reviewed_on": "2026-12-02",
+        "read_url": "https://arxiv.org/pdf/1503.01598v1",
+        "locators": [
+          "Section 2.1, equations (1)-(3), printed pp.2-3"
+        ],
+        "supports": "Consistency and total-expectation decomposition with bounded unobserved potential means.",
+        "implementation_derivation": "For an already-defined network state potential mean and a positive-mass covariate stratum, p=0 leaves only the original bounded potential mean. Do not define or query a conditional observed mean on this null event.",
+        "not_claimed": "The paper assumes no interference; it does not prove sharpness for this network projection, or define a conditional allocation target on a null event.",
+        "implementation_paths": [
+          "research_partial/adjusted_local_support.py",
+          "research_partial/adjusted_local_bounds.py"
+        ],
+        "scientific_approval": false
+      }
+    },
+    {
+      "id": "li_shen_wu_li2011",
+      "catalog_source_id": null,
+      "authors": [
+        "Lingling Li",
+        "Changyu Shen",
+        "Ann C. Wu",
+        "Xiaochun Li"
+      ],
+      "title": "Propensity Score-based Sensitivity Analysis Method for Uncontrolled Confounding",
+      "publication": "American Journal of Epidemiology 174(3):345–353 (2011)",
+      "doi": "10.1093/aje/kwr096",
+      "publication_url": "https://doi.org/10.1093/aje/kwr096",
+      "read_version": "Published PMC3202161 / PMID21659349; metadata cross-checked against publisher and PubMed",
+      "read_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC3202161/",
+      "locators": [
+        "Sensitivity analysis for uncontrolled confounding — Sensitivity function; displayed definition of c*(z,x)",
+        "Abstract and publication metadata on PubMed / publisher"
+      ],
+      "supports": "以相同条件下处理组与未处理组的潜在均值差表达不可从观测数据验证的选择偏差。",
+      "does_not_support": "原文不是网络干扰定理；不提供本项目状态事件的通用锐界、偏差上限选择、符号求界证书或任何新增研究批准。",
+      "relation": "Project adaptation: retain exposure potential outcomes and original strata, bound the absolute in/out-event mean difference, reuse consistency decomposition. Zero restores the mean functional, not necessarily distributional independence.",
+      "implementation_paths": [
+        "research_partial/adjusted_local_bounds.py",
+        "research_partial/ADJUSTED_LOCAL_BOUNDS_ZH.md"
+      ],
+      "reviewed_on": "2026-12-01",
+      "read_scope": "indexed_primary_article_section_and_primary_metadata",
+      "access_note": "Direct PMC page returned a verification screen; the web search returned the primary article Sensitivity function section including its displayed c*(z,x) definition. Europe PMC retrieval failed. No full text or supplement verification claimed.",
+      "full_text_verified": false,
+      "scientific_approval": false,
+      "article_type": "research_article",
+      "copy_handling": "No paper downloaded or redistributed; metadata and original implementation notes only"
+    }
+  ]
+}

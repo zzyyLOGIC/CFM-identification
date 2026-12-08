@@ -187,12 +187,14 @@ def clarification_items(answer):
 
 
 def bound_network(data, manifest):
-    from cfm_id_llm.network_files import NetworkTable
+    from cfm_id_llm.network_files import NetworkTable,DirectedNetworkTable
     if isinstance(manifest, NetworkTable):
         table = manifest
     elif isinstance(manifest, dict):
         fields = {k:v for k,v in manifest.items() if k not in ("reference","scientific_approval")}
-        table = NetworkTable(**fields)
+        if fields.get('kind')=='DIRECTED':
+            fields.pop('kind');table=DirectedNetworkTable(**fields)
+        else:table = NetworkTable(**fields)
         if digest(table.manifest()) != digest(manifest):
             raise ValueError("NETWORK_MANIFEST_MISMATCH")
     else:
@@ -244,6 +246,19 @@ def verify(case,draft,*,version="direct-verification/25",**options):
 
 def _verify(case, draft, *, version, network=None, network_focus=False, science_review=None,scope_choice=None, _index_ranges=False, _multisource=True):
     """Use the proven functional for the exact declared target, and preserve the original draft."""
+    kind=network.get('kind') if isinstance(network,dict) else getattr(network,'kind',None)
+    if kind=='DIRECTED':
+        # Never let an explicitly directed file reach a legacy undirected
+        # shortcut. The maintained source reader must audit its target first.
+        data=case if isinstance(case,dict) else case.model_dump(mode='json')
+        table=bound_network(data,network)
+        report=_review_draft(data,draft)
+        report.update(version=version,network_manifest=table.manifest(),network_focus=network_focus,
+            proof=None,conditional_answer=None,decision='RETAINED',effective_answer=deepcopy(draft),
+            independent_replay=False,estimation_handoff_allowed=False,scientific_approval=False)
+        report['checks'].append(dict(code='DIRECTED_SOURCE_REVIEW_REQUIRED',state='UNCHECKED',
+            detail='有向关系按原文件保留，须由对应目标入口核对；未送入无向网络方法。'))
+        return report
     if version == 'direct-verification/25':
         from . import network_local_targets
         data=case if isinstance(case,dict) else case.model_dump(mode='json')

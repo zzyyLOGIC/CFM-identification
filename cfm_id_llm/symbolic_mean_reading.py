@@ -83,6 +83,11 @@ def fields(case,s):
                 check='单独核对这条条件的含义、适用范围、采用状态及它是否确实未被线性字段表达；不要将模型完整性问题当作本条采用态度冲突。')
     return out
 
-def audit_request(case,s):return shared.audit_request(case,s,field_catalog=fields(case,s),reading_contract=RULES)
+def audit_request(case,s):
+    req=request(case)
+    if 'version' not in s['wire']:
+        body=json.loads(req['user_prompt']);body['output_schema']=Reading.model_json_schema()
+        req=dict(req,user_prompt=json.dumps(body,ensure_ascii=False))
+    return shared.specialized_audit_request(case,s,field_catalog=fields(case,s),source_request=req)
 def check_audit(case,s,raw):return shared.check_audit(case,s,raw,field_catalog=fields(case,s))
 binding=shared.binding

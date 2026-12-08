@@ -1,0 +1,19 @@
+{
+  "study": "Centola (2010), The Spread of Behavior in an Online Social Network Experiment, Science 329:1194-1197",
+  "doi": "10.1126/science.1185231",
+  "paper": "https://ndg.asc.upenn.edu/wp-content/uploads/2016/04/Centola-2010-Science.pdf",
+  "supplement": "https://ndg.asc.upenn.edu/wp-content/uploads/2016/04/Centola-2010-Science-Supporting_Materials.pdf",
+  "supplement_sha256": "b97390b5ed34b4520b542b6a2d376862f72be92cffd2d964846158558952e7a4",
+  "transcription_sha256": "2bf9b0a656f85e1a31a47f0188c9a8c4b1dab80ba9e957174e25d4d36e9b630e",
+  "data_location": "Supporting materials, printed p.10 / PDF page 11, Table S1",
+  "data_role": "Author-published network-level sample summaries, manually transcribed and visually checked; not individual records or an edge list",
+  "reported_decimal_places": 4,
+  "raw_individual_data_available_in_this_package": false,
+  "condition_evidence": [
+    {"condition":"randomized_participant_allocation_to_topology", "location":"Main p.1194-1195; supplement p.1", "status":"EXPLICIT_PROTOCOL", "interpretation":"Participants are randomly allocated to topology and positions within each matched trial. Do not replace this with independent treatment of 1528 nodes."},
+    {"condition":"separate_diffusion_processes", "location":"Main p.1194-1195; supplement pp.2,4,6", "status":"EXPLICIT_PROTOCOL", "interpretation":"Anonymized identities, no direct contact, notifications only from assigned neighbors, inaccessible forum before adoption; the author describes 12 independent diffusion processes. This is evidence for the controlled protocol, not a universal claim about off-platform contacts."},
+    {"condition":"consistent_protocol_and_outcome", "location":"Supplement pp.1,6,9", "status":"EXPLICIT_PROTOCOL", "interpretation":"Network pairs share size and degree; registration is recorded once; adoption fraction excludes the artificial seed node."},
+    {"condition":"finite_mean", "location":"Supplement p.9, equation 1", "status":"DEFINITION_BASED", "interpretation":"Network adoption fraction lies between zero and one; no unknown outcome bound is inferred from the sample maximum."},
+    {"condition":"equal_trial_target", "location":"Supplement pp.9-10, Table S1", "status":"EXPLICIT_ANALYSIS", "interpretation":"The reported success means average the six network outcomes in each condition equally. Do not substitute participant-size weights."}
+  ]
+}

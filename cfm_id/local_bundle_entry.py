@@ -9,8 +9,12 @@ from cfm_id_llm import local_bundle_reading as reader
 from cfm_id_llm.compact_study import digest
 from . import joint_natural_entry as flow
 from .native_evidence import payload
+from .local_observation_contract import canonical_target, target_study, observed_operator, information_basis, bounded_mean_basis
+from . import condition_decisions
 
 FAMILY = reader.FAMILY
+CONDITION_SCOPE_VERSION = condition_decisions.LOCAL_SCOPE_VERSION
+SCOPED_REVIEW_VERSIONS = ('local-target-review/1', CONDITION_SCOPE_VERSION)
 NAMES = dict(randomization='完整抽签安排与潜在结果独立', consistency='实际结果对应实际完整安排',
     fixed_network='关系在处理前固定', finite_means='所需平均结果存在且有限',
     first_stage_exclusion='第一阶段名额方案不另外影响结果')
@@ -27,15 +31,8 @@ def condition_scope(records,needed,*,code=None,target_index=None):
         return 'UNSUPPORTED','已声明范围未覆盖本问对象，未扩大假设。'
     if not records or any(c['status'] in ('UNKNOWN','UNDECIDED') for c in relevant):
         return 'NEEDS_INPUT','请说明本问所需对象是否采用此项前提。可回答采用、不采用或尚未决定。'
-    def covers(c):
-        if c['all_assignments'] is True:return True
-        scope=c.get('local_scope')
-        if code=='consistency' and scope=='OBSERVED_CONSISTENCY':return True
-        if code=='fixed_network' and scope=='FIXED_PRETREATMENT_NETWORK':return True
-        return (code=='finite_means' and scope=='TARGET_EVENT_MEANS'
-                and target_index is not None and target_index in (c.get('target_indices') or []))
     adopted=set().union(*(set(c['covered_nodes']) for c in relevant
-        if c['status']=='ADOPTED' and covers(c)))
+        if c['status']=='ADOPTED' and condition_decisions.covers_assignment_scope(c,code,target_index)))
     if needed<=adopted:return 'READY',None
     if any(not c['covered_nodes'] or c['all_assignments'] is None for c in relevant):
         return 'NEEDS_INPUT','请说明这项前提适用于哪些对象和安排。'
@@ -68,6 +65,7 @@ def check_weight_table(case,claim):
 def prepare(case, report, call):
     report=deepcopy(report)
     report.pop('local_targets',None)
+    report.setdefault('joint_entry',{})['condition_scope_version']=CONDITION_SCOPE_VERSION
     return flow.prepare(case, report, call, reader_module=reader, planner=plan, gap_resolver=gaps,
                         diagnose_stop=diagnose_sample_stop)
 
@@ -86,16 +84,22 @@ def diagnose_sample_stop(case, report):
 def gaps(r):
     e = r['joint_entry']
     if e.get('reason_code')=='LOCAL_ADDITIONAL_RESTRICTIONS':
-        # Reuse the established bounded source-gap review for declarations
-        # mistakenly duplicated from target/data fields. A genuine additional
-        # restriction remains stopped; only a fresh read and audit can repair
-        # a misclassification. No text matching or automatic deletion.
-        return dict(remaining=dict(candidate=e['reading'],
-            unhandled_declarations=e['unhandled_declarations'],
-            reason_code=e['reason_code'],declaration_stop=True,proposed_questions=[],
-            instruction='核对是否确有额外科学限制，还是目标定义、原设计条件平均或资料说明被重复填入。误填须按原文完整重读并重新审核；真实限制必须保留，不能直接删除、改为不采用或批准。'))
-    return {k:dict(candidate=e['reading'], reason_code=e.get('reason_code'),
-        proposed_questions=r.get('clarification_questions', [])) for k in e.get('missing_fields', [])}
+        from cfm_id_llm.source_gap_review import declaration_gaps
+        return declaration_gaps(e['reading'],e['unhandled_declarations'],e['reason_code'])
+    out={};reading=e['reading'];questions=r.get('clarification_questions', [])
+    for index,key in enumerate(e.get('missing_fields', [])):
+        item=dict(candidate=reading, reason_code=e.get('reason_code'),
+            proposed_questions=questions[index:index+1])
+        if '.conditions.' in key:
+            code=key.rsplit('.',1)[-1]
+            item['scope_diagnosis']=dict(code=code,
+                candidate_conditions=[dict(field=f'conditions.{i}',**c)
+                    for i,c in enumerate(reading['conditions']) if c['code']==code],
+                instruction='分别核对采用状态、covered_nodes和安排范围all_assignments/local_scope。'
+                'ADOPTED不等于范围完整；候选已采用但范围字段漏读时，明确指出具体字段及原文依据。'
+                '原文只声明部分对象或局部安排时，不能为通过而扩为全体。')
+        out[key]=item
+    return out
 
 
 def plan(case, r):
@@ -107,15 +111,35 @@ def plan(case, r):
         return flow.stop(r, 'UNSUPPORTED', 'LOCAL_BUNDLE_SCOPE', '原问题不属于本入口的同一研究局部均值或比较，未改写问题。')
     st=s['study']['value']; net=s['network']['value']; nodes=net['nodes']
     d=s['design']['value']; ex=s['exposure']['value']; missing={}
+    from .point_outcome_domain import validate as validate_domain
+    validate_domain(s)
     if r.get('network_manifest'):
         from .direct_verification import bound_network
         table=bound_network(case,r['network_manifest'])
-        if set(nodes)!=set(table.nodes) or {frozenset(x) for x in net['edges']}!={frozenset(x) for x in table.edges}:
+        if getattr(table,'kind',None)=='DIRECTED':
+            if net['undirected'] is not False:raise ValueError('DIRECTED_UPLOAD_WAS_CHANGED_TO_UNDIRECTED')
+            # Bind the ordered file pairs, not a causal interpretation of
+            # the arrows. E.g. a follower->followed file can explicitly name
+            # the receiver in its first column; that role is source-audited.
+            same_edges={tuple(x) for x in net['edges']}=={tuple(x) for x in table.edges}
+            if not same_edges:raise ValueError('DIRECTED_UPLOAD_ARROWS_CHANGED')
+        else:
+            if net['undirected'] is False:raise ValueError('UNDIRECTED_UPLOAD_WAS_CHANGED_TO_DIRECTED')
+            same_edges={frozenset(x) for x in net['edges']}=={frozenset(x) for x in table.edges}
+        if set(nodes)!=set(table.nodes) or not same_edges:
             raise ValueError('LOCAL_NETWORK_DIFFERS_FROM_UPLOADED_ROSTER_OR_EDGES')
     if len(set(nodes)) != len(nodes): raise ValueError('DUPLICATE_NETWORK_NODES')
     if any(len(x)!=2 or x[0]==x[1] or not set(x)<=set(nodes) for x in net['edges']):
         raise ValueError('INVALID_NETWORK_EDGE')
-    if not nodes or net['complete'] is not True or net['undirected'] is not True:
+    directed=net['undirected'] is False
+    if directed:
+        from .directed_local_contract import diagnose
+        direction_questions,direction_limit=diagnose(s)
+        if direction_limit:return flow.stop(r,'UNSUPPORTED',direction_limit,'当前有向局部入口尚未接入这项设计或暴露，未改用其他目标。')
+        if direction_questions:
+            e['missing_fields']=['network']
+            return flow.stop(r,'NEEDS_INPUT','DIRECTED_REFERENCE_ROLE_REQUIRED','关系方向需要明确，其他已知内容保留。',direction_questions)
+    if not nodes or net['complete'] is not True or net['undirected'] is None:
         missing['network']='请说明完整研究名单和关系表是否齐全、关系是否为双方关系。'
     if st['regime'] == 'OBSERVATIONAL':
         return flow.stop(r,'UNSUPPORTED','OBSERVATIONAL_BUNDLE_NOT_CONNECTED','这批问题来自观察性研究；当前多问题入口只复用随机试验的局部方法，未替你采用随机化。')
@@ -134,10 +158,12 @@ def plan(case, r):
     required=['randomization','consistency','fixed_network','finite_means']
     if d and d['kind']=='two_stage_quota_mixture_binary_v2_7': required.append('first_stage_exclusion')
     cs={k:[c for c in s['conditions'] if c['code']==k] for k in required}
-    parts=[]
+    parts=[];pending={}
     for i,claim in enumerate(s['targets']):
         check_weight_table(case,claim)
-        t=claim['value']; p=dict(id=f'q{i+1}',question=t['question'],target=deepcopy(t),state='READY')
+        t,normalization=canonical_target(claim['value'])
+        p=dict(id=f'q{i+1}',question=t['question'],target=deepcopy(t),state='READY')
+        if normalization:p['weight_conversion']=normalization
         parts.append(p)
         def part_stop(state,message):p.update(state=state,message=message)
         # New source reviews preserve unresolved arm components. A known
@@ -150,6 +176,10 @@ def plan(case, r):
             part_stop('UNSUPPORTED','这问不属于相同结果、时期和原设计下的局部比较，未改写为其他目标。');continue
         if t['fixed_before_assignment'] is False:
             part_stop('UNSUPPORTED','这问按处理后的信息选择对象或权重，当前处理前固定目标的方法不适用。');continue
+        outcome=t.get('outcome')
+        if outcome is not None and (not outcome['outcome'] or outcome['outcome_kind']=='unknown'):
+            missing[f'targets.{i}.outcome']='第'+str(i+1)+'问关注哪个结果、怎样计量？'
+            part_stop('NEEDS_INPUT',missing[f'targets.{i}.outcome']);continue
         if t['kind']=='UNKNOWN' or not t['first'] or (t['kind']=='CONTRAST' and not t['second']):
             missing[f'targets.{i}']='第'+str(i+1)+'问具体比较哪两种本人和同伴状态？';part_stop('NEEDS_INPUT',missing[f'targets.{i}']);continue
         if t['kind']=='MEAN' and t['second'] is not None:raise ValueError('MEAN_HAS_SECOND_ARM')
@@ -170,25 +200,71 @@ def plan(case, r):
             # This is an invalid source specification, never a normalization.
             missing[f'targets.{i}']='第'+str(i+1)+'问的评价权重需要非负且合计1，请核对原表；系统未自动调整。'
             part_stop('NEEDS_INPUT',missing[f'targets.{i}']);continue
-        scope_checks=[]
+        scope_checks=[];part_pending={};required_review_codes=[]
         for k in required:
+            derived=None
             need=set(nodes) if k in ('randomization','fixed_network','first_stage_exclusion') else {n for n in pop if F(weights[n])}
             state,reason=condition_scope(cs[k],need,code=k,target_index=i)
+            if k=='finite_means' and state=='NEEDS_INPUT' and all(c['status'] in ('ADOPTED','UNKNOWN') for c in cs[k]):
+                # Bounded potential outcomes imply finite event means. This is
+                # a derivation from an audited all-assignment domain, not an
+                # expansion of the scope of a separate existence declaration.
+                derived=bounded_mean_basis(target_study(s,t),need)
+                if derived:
+                    state,reason='READY',None
+                    if outcome is not None:derived['source']=deepcopy(claim)
+                    e.setdefault('derived_conditions',[]).append(dict(code=k,target_index=i,**derived))
+            if state=='NEEDS_INPUT':
+                scope=condition_decisions.study_scope(target_study(s,t),nodes=[n for n in nodes if n in need],target_indices=[i])
+                choice=condition_decisions.proposal(e,k,cs[k],scope)
+                if choice:
+                    part_pending[k]=choice
+                    state,reason='READY',None
+            if state=='READY' and derived is None:
+                required_review_codes.append(k)
             if state!='READY':
                 message=('“'+NAMES[k]+'”的已声明范围未覆盖本问所需对象和完整安排，未扩大假设。'
                     if reason.startswith('已声明范围') else '“'+NAMES[k]+'”：'+reason)
                 scope_checks.append((k,state,message))
+        if e.get('condition_scope_version') in SCOPED_REVIEW_VERSIONS:
+            p['required_review_codes']=['targets','information',*required_review_codes]
+            if (s.get('outcome_bounds') or {}).get('value'):
+                p['required_review_codes'].append('outcome_domain')
         unsupported=[x for x in scope_checks if x[1]=='UNSUPPORTED']
         if unsupported:
             part_stop('UNSUPPORTED',unsupported[0][2])
         else:
+            for k,choice in part_pending.items():
+                if k not in pending:
+                    pending[k]=deepcopy(choice)
+                    pending[k]['required_scopes']=[]
+                    pending[k].pop('required_scope',None)
+                pending[k]['required_scopes'].append(choice['required_scope'])
             for k,state,message in scope_checks:
                 missing[f'targets.{i}.conditions.{k}']=message
                 part_stop(state,message)
+    if e.get('condition_scope_version') in SCOPED_REVIEW_VERSIONS:
+        for p in parts:
+            if 'required_review_codes' in p:
+                # Only a choice explicitly scoped to other questions is
+                # irrelevant here. A refusal of a shared, known requirement
+                # (including a range-derived fact) must never be ignored.
+                p['required_review_codes'] += [k for k in required
+                    if k not in pending and k not in p['required_review_codes']]
     e.update(parts=parts,required_conditions=required)
     infos=[x['value'] for x in s['information']]
     if not infos:missing['information']='本次能使用哪些总体资料，覆盖哪些对象和状态？只有样本也请直接说明。'
-    if infos and all(x['availability']=='FINITE_SAMPLE' for x in infos):
+    if infos and all(x['availability']=='FINITE_SAMPLE' for x in infos) and not any(observed_operator(x) for x in infos):
+        if any(x.get('observation') is not None for x in infos):
+            for i,info in enumerate(infos):
+                obs=info.get('observation') or {}
+                if 'treatment_matches_definition' in obs and obs['treatment_matches_definition'] is not True:
+                    missing[f'information.{i}.observation.treatment_matches_definition']='文件中的处理编码分别代表什么？请说明哪些值对应问题中的两种处理。'
+                if any(obs.get(k) is None for k in ('complete_assignment_recorded','outcomes_with_assignment','complete_outcome_recording')):
+                    missing[f'information.{i}.observation']='请说明记录中是否有完整处理名单，以及所列对象的结果是否都与这轮安排一起记录；有缺测或只记录部分对象也请说明。'
+            if missing:
+                e['missing_fields']=list(missing)
+                return flow.stop(r,'NEEDS_INPUT','LOCAL_INPUT_REQUIRED','先核对所记录的变量与问题；不需要提供精确总体数值。',list(missing.values()))
         # This admission contract requires declared population operators.
         # A known lack of them cannot be cured by reconfirming the design,
         # weights or scientific premises. Do not call it nonidentification.
@@ -204,9 +280,13 @@ def plan(case, r):
         return flow.stop(r,'UNSUPPORTED','LOCAL_TARGETS_OUTSIDE_SCOPE','各问的适用边界已分别列出，未生成识别结论。')
     items=[dict(code='targets',label='各问的对象、权重和比较方向',quote='；'.join(p['question'] for p in parts)),
            dict(code='information',label='资料来源与覆盖',quote='；'.join(x['quote'] for c in s['information'] for x in c['evidence']))]
+    if (s.get('outcome_bounds') or {}).get('value'):
+        items.append(dict(code='outcome_domain',label='结果的取值范围',quote='；'.join(x['quote'] for x in s['outcome_bounds']['evidence'])))
     items += [dict(code=k,label=NAMES[k],quote='；'.join(
-        c['statement'] for c in cs[k] if c['status']=='ADOPTED')) for k in required]
+        c['statement'] for c in cs[k] if c['status']=='ADOPTED')+('；所问对象的结果范围有界，因此所需条件均值有限。' if k=='finite_means' and e.get('derived_conditions') else '')) for k in required]
+    items=condition_decisions.replace_items(items,pending)
     sheet=dict(kind='joint_natural',items=items,case_sha256=digest(case),reading_binding=reader.binding(case,s),draft_sha256=r['draft_sha256'])
+    if condition_decisions.enabled(e):sheet['decision_format']=condition_decisions.VERSION
     sheet['binding']=digest([sheet.copy(),e['audit']]);r['condition_review']=sheet
     return flow.stop(r,'REVIEW_REQUIRED',None,'各问的对象和权重已分别核对；请确认本次采用的研究前提。')
 
@@ -233,7 +313,10 @@ def native_task(s,t,review):
     return getattr(native,protocol.constructor)(graph,**args)
 
 
-def solve(s,t,review):
+def solve(s,t,review,*,target_index=None):
+    if s['network']['value']['undirected'] is False:
+        from .directed_local_contract import solve as directed_solve
+        return directed_solve(s,t,review,target_index=target_index)
     from pfn_pipeline.identification_batch import identify_randomized_network_batch
     from pfn_pipeline.identification_a4_shadow import declare_a4_source
     from pfn_pipeline.identification_composition import ArmLinearTerm,identify_verified_linear_target,replay_verified_composition
@@ -242,7 +325,7 @@ def solve(s,t,review):
                 or s['exposure']['value']['grouping']!='strict_majority_ties_low'):
             return dict(state='UNSUPPORTED',reason_code='EXTERNAL_EFFECT_DESIGN_NOT_CONNECTED',
                 message='已保留真实研究确认；当前真实研究合同尚未开放这项设计与暴露组合。')
-    task=native_task(s,t,review)
+    task=native_task(target_study(s,t),t,review)
     batch=identify_randomized_network_batch(task)
     terms=[ArmLinearTerm(n,a['own'],a['exposure'],str(sign*F(w)))
            for n,w in t['weights'].items() if F(w)
@@ -250,17 +333,24 @@ def solve(s,t,review):
     failures=[]
     for index,claim in enumerate(s['information']):
         info=claim['value']
-        if info['availability']!='SYMBOLIC_POPULATION_OPERATOR' or info['same_scope'] is not True:
+        if info.get('target_indices') is not None and target_index not in info['target_indices']:
+            failures.append('资料'+str(index+1)+'未声明覆盖本问结果');continue
+        if t.get('outcome') is not None and info.get('target_indices') is None:
+            failures.append('资料'+str(index+1)+'尚未核对本问结果变量');continue
+        observed=observed_operator(info)
+        if (info['availability']!='SYMBOLIC_POPULATION_OPERATOR' and not observed) or info['same_scope'] is not True:
             failures.append('资料'+str(index+1)+'不是同一研究的总体信息');continue
-        if info['operator'] not in ('NODE_ARM_MEANS','NODE_FULL_LAW','FULL_JOINT_LAW'):
+        operator=observed or info['operator']
+        if operator not in ('NODE_ARM_MEANS','NODE_FULL_LAW','FULL_JOINT_LAW'):
             failures.append('资料'+str(index+1)+'的算子暂未接入');continue
         if review['authority']=='EXTERNAL_RESEARCH_REVIEW':
             nodes=set(s['network']['value']['nodes'])
             full={(n,a,b) for n in nodes for a in (0,1) for b in (0,1)}
             if set(info['outcome_nodes'])!=nodes or (info['operator']=='NODE_ARM_MEANS' and not full<={(c['node'],c['own'],c['exposure']) for c in info['arm_cells']}):
                 failures.append('EXTERNAL_EFFECT_FULL_BATCH_INFORMATION_REQUIRED');continue
-        source=declare_a4_source(task,source_id='reviewed-local-source-'+str(index),operator=info['operator'],
-            provenance=digest(claim),admission='ADMITTED',availability=info['availability'],
+        source=declare_a4_source(task,source_id='reviewed-local-source-'+str(index),operator=operator,
+            provenance=digest(dict(source=claim,observation=information_basis(info),target_outcome=t.get('outcome'))) if observed else digest(claim),
+            admission='ADMITTED',availability='SYMBOLIC_POPULATION_OPERATOR' if observed else info['availability'],
             outcome_nodes=tuple(info['outcome_nodes']),node_order=tuple(s['network']['value']['nodes']),
             arm_cells=tuple((c['node'],c['own'],c['exposure']) for c in info['arm_cells']))
         try:
@@ -272,7 +362,10 @@ def solve(s,t,review):
         for term in terms:expected[term.coordinates]=expected.get(term.coordinates,F(0))+term.coefficient
         expected={k:v for k,v in expected.items() if v}
         if {x.coordinates:x.coefficient for x in result.terms}!=expected:raise ValueError('LOCAL_NATIVE_TARGET_CHANGED')
-        return dict(state='POINT',summary=result.summary(),native_evidence=payload(result),source_index=index,independent_replay=True)
+        answer=dict(state='POINT',summary=result.summary(),native_evidence=payload(result),source_index=index,independent_replay=True)
+        if observed:answer['information_basis']=information_basis(info)
+        if t.get('outcome') is not None:answer['outcome']=deepcopy(t['outcome'])
+        return answer
     return dict(state='UNSUPPORTED',reason_code='LOCAL_INFORMATION_COVERAGE',message='现有总体资料尚不能覆盖本问所需状态；未用样本或其他问的证书替代。',details=failures)
 
 
@@ -283,16 +376,36 @@ def complete(case,report,review):
     if any(f['verdict']!='MATCH' for f in a['findings']):raise ValueError('LOCAL_SOURCE_NOT_REVIEWED')
     r=plan(case,flow.base(report,case,s,a));current=r['joint_entry']
     if r.get('condition_review')!=report.get('condition_review'):raise ValueError('LOCAL_REVIEW_CHANGED')
-    if flow.record_review_decisions(r,review):return r
-    for p in current['parts']:
+    scoped=current.get('condition_scope_version') in SCOPED_REVIEW_VERSIONS
+    if scoped:
+        flow.check_review(r['condition_review'],review)
+        r['review_record']=deepcopy(review)
+        labels={x['code']:x['label'] for x in r['condition_review']['items']}
+        for p in current['parts']:
+            if p['state']!='READY':continue
+            decisions={k:review['decisions'][k] for k in p['required_review_codes']}
+            refused=[labels[k] for k,v in decisions.items() if v=='DECLINED']
+            unsure=[labels[k] for k,v in decisions.items() if v=='UNSURE']
+            p['review_decisions']=decisions
+            if refused:
+                p.update(state='UNSUPPORTED',reason_code='TARGET_PREMISE_DECLINED',
+                    message='本问不采用以下前提：'+'；'.join(refused)+'。未按这些前提计算。')
+            elif unsure:
+                p.update(state='REVIEW_REQUIRED',reason_code='TARGET_PREMISES_NOT_CONFIRMED',
+                    message='本问还需决定：'+'；'.join(unsure)+'。已保存“暂不确定”，未执行本问。')
+        if not any(p['state']=='READY' for p in current['parts']):
+            if flow.record_review_decisions(r,review):return r
+    elif flow.record_review_decisions(r,review):return r
+    for index,p in enumerate(current['parts']):
         if p['state']!='READY':continue
-        try:p.update(solve(s,p['target'],review))
+        try:p.update(solve(s,p['target'],review,target_index=index))
         except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
             p.update(state='UNSUPPORTED',reason_code='LOCAL_NATIVE_REJECTED',message='原方法未核准本问，未换问题或删除对象。',details=[str(exc)])
     complete=all(p['state']=='POINT' for p in current['parts'])
     current.update(completed=True,state='BUNDLE_COMPLETE' if complete else 'BUNDLE_INCOMPLETE',
         message='各问已分别核验。' if complete else '各问的结果和未完成原因分别列出。',
         native_result=dict(parts=deepcopy(current['parts']),independent_replay=complete))
+    if scoped:current['pending_review']=any(p['state']=='REVIEW_REQUIRED' for p in current['parts'])
     r.update(review_record=deepcopy(review),backend_called=True,independent_replay=complete,decision='CONDITIONAL_RESULT')
     r['proof']=dict(binder=flow.VERSION,method=FAMILY,source_binding=reader.binding(case,s),
         review_binding=review['binding'],parts=deepcopy(current['parts']))

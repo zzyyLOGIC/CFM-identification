@@ -48,6 +48,20 @@ def review(report):
     return dict(binding=sheet["binding"],authority="SYNTHETIC_TEST",decisions={i["code"]:"ADOPTED" for i in sheet["items"]})
 
 
+def test_nullable_population_table_is_audited_without_crashing_or_approval():
+    case,s,r=fixture()
+    s['population_table']=None
+    checked=reader.inspect(case,s)
+    fields=reader.audit_fields(checked)
+    a=dict(binding=reader.binding(case,checked),scientific_approval=False,findings=[
+        dict(field=k,verdict='MATCH',evidence=v.get('evidence',[]) if isinstance(v,dict) else [],
+             reason='Null correctly retained; this does not supply a population table.',question=None)
+        for k,v in fields.items()])
+    assert reader.check_audit(case,checked,a)==a
+    a['scientific_approval']=True
+    with pytest.raises(ValueError,match='BINDING'):reader.check_audit(case,checked,a)
+
+
 @pytest.mark.parametrize("observed,expected,formula",[
     (False,"POINT","E[Y | T=1] - E[Y | T=0]"),
     (True,"PARTIAL","[-P(Y=0,T=1)-P(Y=1,T=0), P(Y=1,T=1)+P(Y=0,T=0)]"),

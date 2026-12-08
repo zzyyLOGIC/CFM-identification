@@ -54,7 +54,7 @@ def test_unknown_condition_asks_but_extra_condition_blocks():
 
 def test_sample_is_not_converted_to_population_and_missing_cell_not_zero_filled():
     case,s=fixture();s['information']['value']['kind']='FINITE_SAMPLE'
-    assert prepared(case,s)['joint_entry']['reason_code']=='IV_SAMPLE_CONTRACT_NOT_CONNECTED'
+    with pytest.raises(ValueError,match='SAMPLE_MUST_NOT_CONTAIN_POPULATION_CELLS'):prepared(case,s)
     s['information']['value']['kind']='EXACT_POPULATION_CONDITIONAL_LAW';s['information']['value']['cells'].pop()
     out=prepared(case,s);assert out['joint_entry']['state']=='NEEDS_INPUT' and not out['backend_called']
 
@@ -63,6 +63,28 @@ def test_pending_or_declined_current_review_never_executes():
     decisions={i['code']:'ADOPTED' for i in sheet['items']};decisions['exclusion_restriction']='UNSURE'
     out=entry.complete(case,r,dict(binding=sheet['binding'],authority='SYNTHETIC_TEST',decisions=decisions))
     assert not out['backend_called'] and not out['independent_replay']
+
+
+def test_sample_limitation_preserves_genuine_condition_question_and_decline():
+    case,s=fixture();s['information']['value'].update(kind='FINITE_SAMPLE',cells=[],complete=None,same_scope=None)
+    mono=next(c for c in s['conditions'] if c['code']=='monotonicity_direction')
+    mono['status']='UNKNOWN'
+    out=prepared(case,s)
+    assert out['joint_entry']['state']=='NEEDS_INPUT'
+    assert set(out['joint_entry']['missing_fields'])=={'information','conditions','first_stage'}
+    assert 'input_limitations' not in out['joint_entry']
+    assert not out['backend_called']
+    mono['status']='NOT_ADOPTED';out=prepared(case,s)
+    assert out['joint_entry']['reason_code']=='IV_PREMISE_NOT_ADOPTED'
+    assert not out['clarification_questions'] and not out['backend_called']
+
+
+def test_sample_limitation_does_not_hide_extra_adopted_restriction():
+    case,s=fixture();s['information']['value'].update(kind='FINITE_SAMPLE',cells=[])
+    s['remaining']=[dict(code='extra',statement='An additional outcome restriction',status='ADOPTED',evidence=s['family']['evidence'])]
+    out=prepared(case,s)
+    assert out['joint_entry']['reason_code']=='IV_ADDITIONAL_RESTRICTION_NOT_CONNECTED'
+    assert not out['backend_called']
 
 def test_default_route_uses_source_reader_and_retains_original_answer(monkeypatch):
     from cfm_id import project
