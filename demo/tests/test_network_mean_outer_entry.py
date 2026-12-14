@@ -167,10 +167,21 @@ def test_finite_model_comparison_does_not_unwrap_the_outer_claim():
     assert '暂不支持条件对照' in view['message']
 
 
-def test_audited_refusal_stops_before_unrelated_clarification():
+def current_audit(result, reading):
     from demo.tests.test_design_scope_audit import audit_fields
+    from cfm_id_llm.network_completeness_audit import VERSION
+    audit = deepcopy(result['joint_entry']['audit'])
+    audit.update(audit_fields(reading))
+    evidence = deepcopy(reading['network']['evidence'])
+    audit.update(network_completeness_version=VERSION,
+        network_completeness=dict(basis='COMPLETE_DECLARED', evidence=evidence,
+                                  coverage_statement=evidence[0]['quote']))
+    return audit
+
+
+def test_audited_refusal_stops_before_unrelated_clarification():
     case,s=pending();next(c for c in s['conditions'] if c['code']=='mean_sufficiency')['status']='NOT_ADOPTED'
-    p=prepared(case,s);a=deepcopy(p['joint_entry']['audit']);a.update(audit_fields(s))
+    a=current_audit(prepared(case,s),s)
     finding=next(x for x in a['findings'] if x['field']=='mean_information')
     finding.update(verdict='NEEDS_CLARIFICATION',reason='这份均值表的汇总方式不明确',question='这些均值如何汇总？')
     calls=[]
@@ -195,11 +206,10 @@ def test_unconfirmed_refusal_or_family_cannot_trigger_audited_stop(field):
 
 
 def test_audited_extra_restriction_explains_incomplete_model_without_asking():
-    from demo.tests.test_design_scope_audit import audit_fields
     case,s=pending('CONTRADICTED')
     s['remaining']=[dict(code='joint_law',statement='两个对象的潜在结果还必须相互独立',
         status='ADOPTED',evidence=s['family']['evidence'])]
-    r=prepared(case,s);a=deepcopy(r['joint_entry']['audit']);a.update(audit_fields(s))
+    r=prepared(case,s);a=current_audit(r,s)
     calls=[]
     def call(request,stage):
         calls.append(stage)

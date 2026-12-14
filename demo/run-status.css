@@ -1,0 +1,12 @@
+.id-run-status{border:1px solid #d6e1e6;border-left:4px solid #536575;border-radius:12px;padding:20px 24px;margin:16px 0 24px;background:#f8fafb;color:#243746;overflow-wrap:anywhere}
+.id-run-status h3{font-size:1.14rem;margin:0 0 10px}.id-run-status p{margin:8px 0;line-height:1.65}
+.id-run-status[data-category="point"],.id-run-status[data-category="partial"],.id-run-status[data-category="bundle"]{border-left-color:#12755d;background:#f4faf7}
+.id-run-status[data-category="missing"],.id-run-status[data-category="decision"]{border-left-color:#a16b16;background:#fffcf5}
+.id-run-status[data-category="system"],.id-run-status[data-category="auth"],.id-run-status[data-category="timeout"]{border-left-color:#a24b44}
+.id-status-retained,.id-status-cost{color:#5c6d79;font-size:.9rem}.id-status-actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.id-status-progress:has(#progress:empty),.id-status-actions:empty,.id-status-action-message:empty{display:none}
+.id-status-progress #progress{margin:8px 0;padding:0}.id-run-status details{margin:8px 0;padding:4px 0;border:0}
+.id-status-input>#review,.id-status-input>#network-conditions,.id-status-input>#clarification{background:white;border:1px solid #dce4e8;border-radius:9px;margin:16px 0 0;padding:18px}
+.id-status-input>[hidden]{display:none!important}.id-status-diagnostics{font-size:.85rem;color:#63727e}
+.id-run-status[data-category="missing"] .id-status-input>#clarification>h3,.id-run-status[data-category="decision"] .id-status-input>#network-conditions>h3{display:none}
+@media(max-width:650px){.id-run-status{padding:16px}.id-status-input>#review,.id-status-input>#network-conditions,.id-status-input>#clarification{padding:12px}.id-status-actions button{max-width:100%}}

@@ -8,6 +8,7 @@ from copy import deepcopy
 from fractions import Fraction as F
 from itertools import product
 from cfm_id_llm.compact_study import digest
+from cfm_id_llm.evaluation_weights import selected as evaluation_weights
 from pfn_pipeline.identification_composition import EffectQueryV18,compile_effect_query_terms
 from pfn_pipeline.identification_observational_effects import THEOREM
 from pfn_pipeline.identification_observational_r3 import _manual_exposure_classify_v26
@@ -56,25 +57,35 @@ def eligible(f,p):
     return compatible_information(f,p) and not f['unresolved']
 
 
+def admitted_weights(t):
+    weights=evaluation_weights(t)
+    if t['aggregation']=='WEIGHTED_MEAN':
+        timing=t.get('weights_fixed_before_treatment') or {}
+        if timing.get('value') is not True or not timing.get('source_ids'):
+            raise ValueError('OBSERVATIONAL_SAMPLE_PRETREATMENT_WEIGHTS_REQUIRED')
+    return weights
+
+
 def terms(f):
     t=f['target'];a=t['first'];b=t['second'];pop=t['population']
     if not pop or len(set(pop))!=len(pop):raise ValueError('OBSERVATIONAL_SAMPLE_POPULATION_REQUIRED')
     cohort=t.get('population_fixed_before_treatment') or {}
     if len(pop)>1 and (cohort.get('value') is not True or not cohort.get('source_ids')):
         raise ValueError('OBSERVATIONAL_SAMPLE_PRETREATMENT_COHORT_REQUIRED')
+    weights=admitted_weights(t)
     sign=1
     if t['kind']!='SPILLOVER_EFFECT' and a['own']==0:a,b=b,a;sign=-1
     query=EffectQueryV18({'DIRECT_EFFECT':'DIRECT','SPILLOVER_EFFECT':'SPILLOVER','LOCAL_TOTAL_EFFECT':'TOTAL'}[t['kind']],
-        tuple((n,F(1,len(pop))) for n in pop),b['exposure'],a['exposure'],spillover_own_treatment=a['own'],
+        tuple(weights.items()),b['exposure'],a['exposure'],spillover_own_treatment=a['own'],
         # This compiler only expands the declared target. Source review and
         # scientific adoption remain mandatory in the surrounding entry.
         cohort_authority='STUDY_PROTOCOL' if len(pop)>1 else None,
         cohort_evidence=('Source-reviewed pretreatment evaluation scope: '+','.join(cohort['source_ids'])) if len(pop)>1 else None)
     out=[dict(x.json_payload(),coefficient=str(sign*x.coefficient)) for x in compile_effect_query_terms(query)]
     # Check the typed recipe against the original ordered target, independently.
-    expected={(n,a['own'],a['exposure']):F(sign,len(pop)) for n in pop}
+    expected={(n,a['own'],a['exposure']):sign*weights[n] for n in pop}
     for n in pop:
-        key=(n,b['own'],b['exposure']);expected[key]=expected.get(key,F(0))-F(sign,len(pop))
+        key=(n,b['own'],b['exposure']);expected[key]=expected.get(key,F(0))-sign*weights[n]
     got={(x['node_id'],x['own_treatment'],x['exposure_state']):F(x['coefficient']) for x in out}
     if {k:v for k,v in expected.items() if v}!=got:raise ValueError('OBSERVATIONAL_SAMPLE_RECIPE_CHANGED_TARGET')
     return out
@@ -132,10 +143,10 @@ def verify(c,f,p):
     if c['node_order']!=nodes or c['assignment_rows']!=rows or c['reference_nodes']!=refs:
         raise ValueError('OBSERVATIONAL_SAMPLE_ASSIGNMENT_DOMAIN_CHANGED')
     expected={}
-    t=f['target'];pop=t['population']
+    t=f['target'];pop=t['population'];weights=admitted_weights(t)
     for name,sign in (('first',1),('second',-1)):
         for n in pop:
-            key=(n,t[name]['own'],t[name]['exposure']);expected[key]=expected.get(key,F(0))+F(sign,len(pop))
+            key=(n,t[name]['own'],t[name]['exposure']);expected[key]=expected.get(key,F(0))+sign*weights[n]
     found={}
     for atom in c['terms']:
         n=atom['node_id'];key=(n,atom['own_treatment'],atom['exposure_state'])

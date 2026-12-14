@@ -182,7 +182,13 @@ def plan(case,report,point_plan):
     quotes=lambda x:'；'.join(locations[k] for k in x['source_ids'])
     t=f['target']
     items=[dict(code='target',label='本次求界的比较',quote=quotes(t)+'；'+selected['averaging_note'])]
-    items += [dict(code=k,label=existing.SCIENCE_NAMES[k],quote=quotes(f['assumptions'][k])) for k in selected['retained']]
+    for k in selected['retained']:
+        derived=p.get('derived_conditions',{}).get(k)
+        if derived:
+            items.append(dict(code=k,label='由结果定义确认均值有限',
+                quote='原文定义的结果有有限取值范围，因此所需平均结果有限。',derived_basis=deepcopy(derived)))
+        else:
+            items.append(dict(code=k,label=existing.SCIENCE_NAMES[k],quote=quotes(f['assumptions'][k])))
     items.append(dict(code='a4_population_operator',label='所用总体资料及其覆盖范围',quote=quotes(f['information'][source_index])))
     if range_binding is not None:
         items.append(dict(code='outcome_definition_range',label='结果定义的取值范围',quote=quotes(raw_range)))

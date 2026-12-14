@@ -6,7 +6,9 @@ from cfm_id_bridge.scientific_binding import canonical_data
 
 VERSION='entry-diagnostics-1'
 LABELS={
-    'NETWORK_OBSERVATIONAL_BOUNDS':('观察性政策界限','在完整二元模型下，以一致性分解潜在均值，再复用有限均值求界与独立证书'),
+    'RANDOMIZED_WHOLE_ASSIGNMENT':('完整随机安排','按原抽签逐一核对完整安排和总体结果资料，保留安排后自然发生的相互影响'),
+    'NETWORK_RESPONSIVE_BOUNDS':('按实际情况选择方案的政策界限','保留同一批对象共用的方案占比，按选中与未选中时的结果分解总体均值，给出保守范围'),
+    'NETWORK_OBSERVATIONAL_BOUNDS':('观察性政策界限','按实际安排的占比拆分结果，使用已知均值和各对象的结果范围求界'),
     'NETWORK_OBSERVATIONAL_EFFECTS':('观察性网络局部效应','沿原目标的平均方式，复用观察律、共同分层或局部特征调整方法'),
     'NETWORK_FINITE_POLICY':('有限政策混合','分别核验各完整政策，再按原题给定的方案概率组合'),
     'NETWORK_OBSERVATIONAL_POLICY':('观察性网络政策','核对完整分配的观察概率、可比较性和目标政策支持'),
@@ -99,6 +101,18 @@ def summarize(result, *, operation=None, plan=None, problem=None):
         missing.append('本入口尚未核准结果；原方法的逐项停止记录保留在结果详情中。')
     details=[]
     p=problem if isinstance(problem,dict) else joint.get('problem') or {}
+    full_assignment_bounds=(joint.get('projection') or {}).get('version')=='randomized-full-assignment-means/1'
+    if method=='NETWORK_OBSERVATIONAL_BOUNDS' and joint.get('bound_scope'):
+        label='观察性政策的保守范围'
+        basis='保留实际安排的占比和条件均值。尚未确认其他限制是否列全，不能断言范围最紧。'
+        details.append(dict(field='bound_scope',value=deepcopy(joint['bound_scope']),
+                            meaning='其他限制可能进一步缩小范围。'))
+    if full_assignment_bounds:
+        label='完整安排政策求界'
+        basis='按原设计核对已知均值的正支持，保留未知安排的结果范围，再交给既有有限均值求界器'
+        if joint.get('bound_scope'):
+            label='完整安排政策的保守范围'
+            basis='使用原抽签能覆盖的已知均值和结果取值范围。其他限制可能进一步缩小范围。'
     unconfirmed=[]
     condition_labels={'exposure_level_conditional_exchangeability':'按所列背景分层后，局部处理状态与潜在结果可比较',
                       'local_covariate_conditional_exchangeability':'按本人与邻居特征调整后的可比较性',
@@ -123,7 +137,7 @@ def summarize(result, *, operation=None, plan=None, problem=None):
                  dict(field='outcome',value=p.get('outcome'),meaning='本次请求的结果变量'),
                  dict(field='model',value=p.get('model'),meaning='按已声明的因果模型检查图推导'),
                  dict(field='information',value=p.get('information'),meaning='v2有限共同记录只用于声明观测变量范围，输出总体分布的符号公式；v1保留已知总体信息合同')]
-    if method in ('FINITE_MEAN_JOINT','NETWORK_MEAN_OUTER') and p:
+    if method in ('FINITE_MEAN_JOINT','NETWORK_MEAN_OUTER','NETWORK_RESPONSIVE_BOUNDS') and p:
         rows=p.get('constraints',[])
         details=[dict(field='target',value=p.get('target'),meaning='在同一组均值上共同求这个线性目标'),
                  dict(field='adopted_constraints',value=[c.get('id') for c in rows if c.get('adoption')=='ADOPTED'],meaning='求界时共同保留'),
@@ -132,6 +146,18 @@ def summarize(result, *, operation=None, plan=None, problem=None):
         if method=='NETWORK_MEAN_OUTER':
             details.append(dict(field='bound_scope',value=deepcopy(joint.get('bound_scope')),
                 meaning='原模型是否还有其他限制仍未知；已核验界限有效，未核验其最紧性'))
+        if method=='NETWORK_RESPONSIVE_BOUNDS':
+            details.append(dict(field='plan_shares',value=deepcopy((joint.get('projection') or {}).get('shares')),
+                meaning='同一次选择对所有对象生效。已核验外界，不假定方案选择与结果独立。'))
+    if full_assignment_bounds:
+        details=[dict(field='target',value=p.get('target'),meaning='原题各政策的概率、对象权重及相减方向共同确定系数'),
+                 dict(field='known_means',value=[c['id'] for c in p.get('coordinates',[]) if c.get('known') is not None],
+                      meaning='资料明确给出、原随机设计正支持的完整安排均值'),
+                 dict(field='model_scope',value=joint['projection']['scope'],
+                      meaning='保留已提供的均值和取值范围，不假定同伴状态相同就有相同的均值。')]
+        if joint.get('bound_scope'):
+            details.append(dict(field='bound_scope',value=deepcopy(joint['bound_scope']),
+                meaning='尚未确定是否还有其他限制，不能保证两个端点都能达到。'))
     snapshot=json.dumps(dict(result=r,plan=plan,operation=operation,problem=p),sort_keys=True,ensure_ascii=False,
                         allow_nan=False,separators=(',',':'),default=canonical_data)
     return dict(version=VERSION,source_snapshot_sha256=sha256(snapshot.encode('utf8')).hexdigest(),

@@ -9,6 +9,13 @@ from copy import deepcopy
 from .condition_comparison_adapter import ConditionComparisonAdapter
 from .condition_comparison_adapter import digest as _digest
 from .condition_catalog import finite_catalog, route_catalog
+from .randomized_policy_bounds import VERSION as FULL_ASSIGNMENT_PROJECTION
+
+
+def _fixed_policy_bounds(entry):
+    # This projection only contains known plan means, assignment support
+    # and outcome definitions. None is an editable local exposure constraint.
+    return ((entry or {}).get('projection') or {}).get('version') == FULL_ASSIGNMENT_PROJECTION
 
 
 def _routes(result):
@@ -16,6 +23,8 @@ def _routes(result):
         return {}
     report = result.get('direct_verification') or result
     e = report.get('joint_entry') or {}
+    if _fixed_policy_bounds(e):
+        return {}  # Even if both bounds coincide, this is not a native point-policy proof.
     if e.get('operation')=='NETWORK_OBSERVATIONAL_EFFECTS' and e.get('state')!='POINT' and ((report.get('proof') or {}).get('certificate') or {}).get('kind') not in ('ADJUSTED_LOCAL_OUTER_BOUNDS','ADJUSTED_IDENTIFIED_MEAN_CONSTRAINTS'):
         return {}
     _,states=ConditionComparisonAdapter.ROUTES.get(e.get('operation'),(None,()))
@@ -43,10 +52,12 @@ def _entries(result):
         entries.append((result['problem'], result.get('certificate'), None))
     found = {}
     for problem, cert, source_entry in entries:
+        if _fixed_policy_bounds(source_entry):
+            continue
         # This wrapper certifies an outer set for the retained causal model.
         # The ordinary finite-model comparison must not unwrap it and silently
         # promote the projected LP's sharpness to the original research model.
-        if isinstance(cert,dict) and cert.get('kind')=='NETWORK_MEAN_OUTER_BOUND':
+        if isinstance(cert,dict) and cert.get('kind') in ('NETWORK_MEAN_OUTER_BOUND','RESPONSIVE_POLICY_OUTER_BOUND'):
             continue
         if (isinstance(problem, dict) and isinstance(cert, dict)
                 and problem.get('version') in ('mean-order-d2-e1-1', 'finite-mean-joint-1')):

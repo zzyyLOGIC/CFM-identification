@@ -72,3 +72,44 @@ def test_output_preference_ownership_survives_focused_review(tmp_path,monkeypatc
     focused,_=audit.focused_request(request,fields,{'issues':[{'field':'source:','kind':'READING_ERROR'}]})
     assert json.loads(focused['user_prompt'])['output_request_ownership']==owner
     assert r.submission==before and not r.result
+
+
+@pytest.mark.parametrize("error", [ValueError("LOCAL_API_CALL_LIMIT"),
+                                   RuntimeError("AUTHORIZED_REQUEST_BUDGET_EXHAUSTED")])
+def test_request_limit_is_resumable_outside_reader_validation(tmp_path, monkeypatch, error):
+    from cfm_id import project
+    from cfm_id.run_feedback import error_kind
+    from cfm_id_llm.providers.base import ProviderError
+    engine = Engine(tmp_path)
+    run = Run(owner='offline', reading_mode='direct_verify', automatic_review=True,
+              case={'business_question':'Question', 'sources':[]})
+    called = []
+    def transport(run, request, stage):
+        called.append(stage)
+        run.failure_phase = stage
+        raise error
+    def read(case, call, **kwargs):
+        try:
+            return call({}, 'joint_audit_question_review')
+        except ValueError:
+            pytest.fail('request limits must never be interpreted as an invalid study')
+    monkeypatch.setattr(engine, '_call_direct', transport)
+    monkeypatch.setattr(project, 'direct_then_verify', read)
+    with pytest.raises(ProviderError) as raised:
+        engine._direct_verify(run)
+    run.error = dict(code=raised.value.code)
+    assert error_kind(run.error) == 'budget' and engine._can_retry_reading(run)
+    assert not run.result and not run.user_question
+    assert called == ['joint_audit_question_review']
+
+
+def test_budget_handling_preserves_validation_errors(tmp_path, monkeypatch):
+    from cfm_id import project
+    engine = Engine(tmp_path)
+    run = Run(owner='offline', reading_mode='direct_verify', case={'business_question':'Study','sources':[]})
+    def invalid(*args):
+        raise ValueError('JOINT_AUDIT_COVERAGE')
+    monkeypatch.setattr(engine, '_call_direct', invalid)
+    monkeypatch.setattr(project, 'direct_then_verify', lambda case, call, **kwargs: call({}, 'joint_source_audit'))
+    with pytest.raises(ValueError, match='JOINT_AUDIT_COVERAGE'):
+        engine._direct_verify(run)

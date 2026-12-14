@@ -287,3 +287,72 @@ def test_missing_scope_and_partial_information_are_not_approved(tmp_path,conditi
     p=planned(c,d,s,table);r=entry.complete(c,p,approved(p))
     assert [p['state'] for p in r['joint_entry']['parts']]==['POINT','UNSUPPORTED']
     assert flow.replay(c,d,r)
+
+
+def clarification_before_selection(tmp_path):
+    from demo.tests.test_observational_reader_selection import source_scope
+    case, draft, table, s = fixture(tmp_path)
+    case['sources'] = [v for v in case['sources'] if v['source_id'] not in ('law','info')]
+    s['design'] = dict(value=None, evidence=[])
+    s['information'] = []
+    s['study']['value']['regime'] = 'UNKNOWN'
+    reading = reader.inspect(case, s)
+    questions = ['How were stations assigned?', 'What records are planned?']
+    audit = dict(binding=reader.binding(case, reading), scientific_approval=False, findings=[
+        dict(field=k, verdict='NEEDS_CLARIFICATION' if k=='design' else 'MATCH',
+             reason='Fixture for an interrupted planning step',
+             question=questions[0] if k=='design' else None, evidence=v.get('evidence',[]))
+        for k,v in reader.fields(reading).items()])
+    scope = source_scope(case, assignment='UNKNOWN')
+    scope['single_question']['value'] = False
+    origin = dict(reader_selection=dict(reader=reader.FAMILY, source_scope=scope), draft=draft)
+    report = flow.stop(flow.base(origin,case,reading,audit),'NEEDS_INPUT','SOURCE_AMBIGUITY','',questions)
+    assert 'operation' not in report['joint_entry']
+    revised = deepcopy(case)
+    for i, text in enumerate(['Each station draws independently.', 'We will record all outcomes.']):
+        revised['sources'].append(dict(source_id=f'user_reply_{i}',kind='OTHER',text=text))
+    return case, revised, report
+
+
+def test_supplement_carries_reviewed_targets_before_planning_not_approvals(tmp_path, monkeypatch):
+    import json
+    from cfm_id_llm import network_source_route as route
+    from demo.tests.test_observational_reader_selection import source_scope
+    monkeypatch.setenv('CFM_ID_TRIAL_OUTCOME_CODING','1')
+    old, case, report = clarification_before_selection(tmp_path)
+    before = deepcopy(report)
+    h = route.continuation(case, old, report)
+    assert h['previous_operation'] is None and h['scientific_approval'] is False
+    assert h['target'] == report['joint_entry']['reading']['targets'] and len(h['target']) == 2
+    assert h['reply_source_ids'] == ['user_reply_0','user_reply_1'] and 'coding_seed' not in h
+    body = json.loads(route.request(case, continuation=h)['user_prompt'])
+    assert body['clarification_handoff_not_evidence'] == h
+    assert 'target_changed_by_reply' in body['output_schema']['required']
+    raw = source_scope(case, assignment='RANDOMIZED')
+    raw['single_question']['value'] = False
+    raw['target_changed_by_reply'] = dict(value=False, evidence=[dict(
+        source_id='user_reply_0', quote=case['sources'][-2]['text'])])
+    assert route.select(route.check(case, raw, h)) == reader.FAMILY
+    raw['target']['value'] = 'FIXED_POLICY_CONTRAST'
+    with pytest.raises(ValueError, match='UNCHANGED_QUESTION_TARGET_DRIFT'):
+        route.check(case, raw, h)
+    assert report == before
+
+
+@pytest.mark.parametrize('fault', ['target','scope','route','replaced','unknown_operation'])
+def test_ambiguous_or_stale_local_intent_is_not_carried(tmp_path, fault):
+    from cfm_id_llm import network_source_route as route
+    old, case, report = clarification_before_selection(tmp_path)
+    entry = report['joint_entry']
+    if fault == 'target':
+        item = next(v for v in entry['audit']['findings'] if v['field']=='targets.1')
+        item.update(verdict='NEEDS_CLARIFICATION',question='Whose outcome?')
+    elif fault == 'scope':
+        report['reader_selection']['source_scope']['binding'] = 'obsolete'
+    elif fault == 'route':
+        report['reader_selection']['reader'] = 'OTHER'
+    elif fault == 'replaced':
+        case['sources'][0]['text'] += ' A different study.'
+    elif fault == 'unknown_operation':
+        entry['operation'] = 'UNSUPPORTED'
+    assert route.continuation(case, old, report) is None

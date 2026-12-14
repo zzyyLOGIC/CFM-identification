@@ -107,8 +107,13 @@ def _table(path):
     return header, rows[1:], dict(name=path.name, sha256=sha256(raw).hexdigest(), sheet=sheet)
 
 
-def _column(headers, aliases):
+def _column(headers, aliases, *, identifier=False):
     matches = [i for i, h in enumerate(headers) if h.casefold() in aliases]
+    # The user selected the object-roster input. A single *_id column is an
+    # unambiguous identifier role there; do not guess between multiple IDs or
+    # apply this convention to directed edge endpoints.
+    if not matches and identifier:
+        matches = [i for i, h in enumerate(headers) if h.casefold().endswith('_id')]
     if len(matches) != 1:
         fail('NETWORK_COLUMN_REQUIRED', '请明确使用一个列名：' + ' / '.join(sorted(aliases)))
     return matches[0]
@@ -145,6 +150,16 @@ class NetworkTable:
     def manifest(self):
         return dict(asdict(self), reference=self.token, scientific_approval=False)
 
+    def description_source(self):
+        """A separately citable copy of the uploader's words, bound to this manifest."""
+        return dict(source_id='network_description', kind='OTHER',
+                    label='Network description provided with the files / 用户填写的关系说明',
+                    text=self.description)
+
+    def sources(self):
+        # Keep the historical source unchanged for hash checks and saved reports.
+        return [self.source()] + ([self.description_source()] if self.description.strip() else [])
+
     def source(self):
         complete = {'COMPLETE': '用户声明这是上述时期和范围的完整关系表；未列出的对象对没有该类关系。',
                     'INCOMPLETE': '用户声明只掌握部分关系，不能当作完整网络。',
@@ -180,7 +195,7 @@ def load_network(nodes_path, edges_path, declaration, *, shared_tables=None):
     if not isinstance(desc, str) or not 3 <= len(desc.strip()) <= 2000:
         fail('NETWORK_DESCRIPTION_REQUIRED', '请简短说明关系代表什么、来自哪段时间；不清楚的直接注明。')
     nh, nr, nf = _table(nodes_path); eh, er, ef = _table(edges_path)
-    ni = _column(nh, {'node_id', 'unit_id', 'id', '对象编号', '门店编号', '节点编号'})
+    ni = _column(nh, {'node_id', 'unit_id', 'id', '对象编号', '门店编号', '节点编号'}, identifier=True)
     si = _column(eh, {'source', 'unit_a', 'from', '对象1', '对象一', '起点'})
     ti = _column(eh, {'target', 'unit_b', 'to', '对象2', '对象二', '终点'})
     if len(eh) != 2 or si == ti:

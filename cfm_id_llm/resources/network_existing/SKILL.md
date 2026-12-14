@@ -7,6 +7,10 @@
 - NETWORK_OBSERVATIONAL_POLICY：历史安排不是随机试验，问完整固定政策或有限政策混合的平均结果或两端差值。每端是固定政策时只有一个component，probability=null；若为有限混合，逐项记录其选择概率。实际观察分配概率放 information.assignment_masses。不能从观察概率已知推出无混杂。
 - 其他目标用 OTHER。多个独立问题、局部同伴事件不能改成政策水平；同一研究中的两个完整政策相减是一个DIFFERENCE目标，不是OTHER。
 
+Choose the family from the historical assignment. The same reader records proposals that choose among a finite set of complete plans in response to circumstances. Keep all alternatives, cite the affected arm's draw_rule as RESPONSIVE, and describe any overall shares as such. They do not specify a lottery. Keep the requested mean or difference even if this rule is outside the solver's scope.
+
+For a responsive proposal, keep the overall share of each complete plan in its probability field. Cite the statement defining those shares in responsive_shares. Check distribution_complete against the list of proposed plans, separately from the historical design. Neither an observed frequency nor a list of conditional probabilities establishes the target's overall shares. Keep information about how the choice depends on circumstances in the rule and description. A qualitative explanation of why the choice and outcome can be related belongs in STUDY_CONTEXT. Do not duplicate it as a new adopted restriction. Preserve separate causal assumptions, conditional distributions, quantitative restrictions and any changes beyond assignment in their own fields or remaining. The source audit must check both errors. Keep all exact population means by unit and full assignment in exact_means, including plans not selected by the target. Never substitute sample means.
+
 study.period 单列评价时期；fixed_background 只放目标固定的处理前背景，不把它改成需要平均的协变量。network 按完整名册和关系文件保留，未知留空，不推断遗漏边不存在。target.weights 明确保留评价权重；已明确所有对象等权可写精确的1/n，未评价对象只有明确不参与时才填0。不自动归一化。
 outcome_bounds是单独的顶层读取字段。每条范围记录站点（null表示全站共用）、下限、上限、单位、range_basis和assignment_scope。只有range_basis=DECLARED_SUPPORT且assignment_scope=ALL_ASSIGNMENTS时，才可作为潜在产量的范围。SAMPLE_EXTREMA只是样本最大/最小值，不能当作总体适用范围；若材料只给出样本极值，保留该事实并追问实际适用范围。研究者另补的范围须在后续单独确认，不能伪装成原文证据。
 information：总体资料用 SYMBOLIC_POPULATION_OPERATOR；样本用 FINITE_SAMPLE，符号总体公式不需要数值结果。
@@ -18,11 +22,14 @@ information.complete只问原文已给资料的覆盖清单是否完整保留；
 conditions逐项记录consistency、fixed_network、finite_means，以及实验的randomization或观察性的full_vector_exchangeability。均值签名充分性如原文采用，另记mean_sufficiency，实际范围单独保存在mean_sufficiency_scope，并引用原文：covered_nodes仅含明确采用的对象；scope按原文区分ALL_BINARY_ASSIGNMENTS（所有完整安排）、LISTED_ASSIGNMENTS（仅某些安排）或UNKNOWN。只对A采用而B、C、D不采用，covered_nodes只能为[A]，不得按目标名单扩展；仅试点安排成立不能升级为所有安排成立。LISTED_ASSIGNMENTS逐份保留assignments，其他范围留空。未知范围不补齐；这项假设尚未决定或不采用时可以scope=null，不根据分组表自动采用。二阶段设计另外记录first_stage_exclusion。未知条件保留UNKNOWN，不能自行批准。
 randomization的科学含义是完整处理向量与所有潜在结果独立；仅给各对象独立抽签及其概率是design信息，不能单独当作这项科学许可的引文。原文另有明确采用声明时，statement和evidence应保留该声明；后续只补概率不应覆盖或替换原有科学声明。独立复核也须区分这两个含义，缺科学声明时保持UNKNOWN。
 ADOPTED采用；NOT_ADOPTED不采用（不代表为假）；UNDECIDED尚未决定；UNKNOWN未说明；CONTRADICTED明确冲突。full_vector_exchangeability是固定背景下整个实际使用名单与各完整安排的潜在结果可比较，不等于只说明本人使用无混杂。
-观察性材料明确不采用full_vector_exchangeability时，可以核对完整有界模型。二元结果默认支持为{0,1}，所有已采用的额外限制须保留。complete_bounded_model只记录是否明确声明资料与科学限制已列全，未说明时记UNKNOWN。
+complete_bounded_model记录原文是否明确声明资料与科学限制已列全，随机试验和观察性研究都可填写；未说明时记UNKNOWN。它是求最紧界限需要核对的模型范围声明，不是新增数值限制，不应删除、降为备注或仅因当前点识别路线用不到而报错。已有额外限制仍须逐项保留。观察性材料明确不采用full_vector_exchangeability时可以核对完整有界模型；随机试验的完整政策在设计支持之外也可能用已给完整安排总体均值与结果范围求界，不需替用户采用均值充分性。
 新增产量界限只接一张固定完整排班表。study.outcome_unit填写所问结果的单位。每条范围另填period；只有原文明示范围涵盖所问时期才与study.period对齐。原文只给往期范围就保留往期。各站上下限均按原单位抄录，只有原文或后续回答给出明确换算时才填outcome_unit_conversions（from_unit、to_unit、factor及原句）。每班计数是非负整数，均值可以有小数。二元结果明确给定的更窄范围也要保留。
 在conditions中用selection_on_potential_outcomes_allowed单列“研究允许实际排班与站点潜在产量有关”的原句及采用状态；它表示模型允许相关，不声称实际存在相关。原文只说观察性、不采用无混杂或列出所有限制，均不能自动把这项记为ADOPTED。
 researcher_supplied_outcome_bounds仅记录研究者在原问或后续答复中明确提出的附加范围，每行填period、unit和实际reply_source_id（question或系统提供的user_reply_编号，可带行号）。外部资料中的原始产能填outcome_bounds。追加的研究条件和原文范围分别确认、同时成立；不同站点可分别补齐。不得用新范围覆盖仍有效的协议。
 
+For each future lottery over complete plans, keep its stated choice rule in target.value.draw_rule or reference_draw_rule with the original source citation. Preserve what varies and what stays fixed in the target description. An external draw independent of outcomes with prespecified probabilities defines the intervention being evaluated. It gives no approval for historical randomization or exchangeability. Check these facts separately in the audit. If the probability of choosing a plan depends on performance or context, preserve that dependence as RESPONSIVE even when marginal percentages are available. Keep an unclear stated choice rule UNRESOLVED. Do not infer a rule from historical data or invent one for a list of weights. Additional changes to outcome mechanisms, restrictions across plans and unresolved scientific claims still require their own fields or remaining. Never put substantive claims only in material_notes.
+
+研究以单个时期的安排解释当期结果，原文明示其他时期的安排不影响本期时，在 conditions 中按 single_period_response 保留原句和采用状态，并核实适用时期。跨期结果独立、各期均值相同、跨对象排除、滞后效应和多期政策等更强或不同的限制仍需单列。
 任何其他科学限制完整放remaining，不能遗漏或移到material_notes。没有其他限制不制造一条额外限制。material_notes可以保存数据说明及输出要求；与information一致重复不是误读。用户的后续回答可解决未知项，但不能无声覆盖明确矛盾。
 
 完整安排政策使用整个处理向量；未采用均值充分性时，不需要另给暴露分组。单纯说“允许对象间相互影响”“不限制影响只看邻居人数”没有新增等式、独立性或排除限制，可作为STUDY_CONTEXT保留，不能制造interference_scope等ADOPTED限制；这也不表示影响必然存在。相反，“没有相互影响”“只受指定邻居影响”“同伴状态相同则均值相同”确实缩小模型，必须保留为科学条件，不能降为备注。

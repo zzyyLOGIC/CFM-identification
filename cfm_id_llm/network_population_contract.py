@@ -1,4 +1,5 @@
 """Source-based interpretation of a fixed evaluation roster; never admission."""
+from .network_evidence import FRAME_RULE
 
 RULE = (
     '本字段核对评价对象的选择规则是否在处理前已确定，不是询问用户何时提出问题。'
@@ -15,6 +16,7 @@ QUESTION = ('本次评价的是处理前研究名单中的全体／事先确定�
 # Shared by reading, source audit and proposed-question review. These are
 # interpretation rules, not inferred premises or an approval of any roster.
 TIMING_SCOPES = (
+    FRAME_RULE +
     '分别核对三个对象的时间依据：关系网、评价对象的选择规则、评价权重的确定规则。'
     '关系网在处理前记录或固定，只说明关系网；协变量在处理前测量，只说明协变量。'
     '两者都不能证明评价名单或权重在处理前确定，即使这些内容写在同一段。'

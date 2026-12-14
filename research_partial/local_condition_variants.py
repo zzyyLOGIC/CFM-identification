@@ -84,9 +84,10 @@ def _inquiry(report):
 
 
 def _outer_requirements(f,source_index,*,outcome_range=None):
+    from .bounded_outcome_condition import missing_basic_conditions
     st=f['study'];info=f['information'][source_index]
     if st['outcome_kind'] not in ('BINARY','CONTINUOUS'):return 'UNSUPPORTED','当前转换只接受二元结果或有明确取值范围的连续结果。'
-    if any(f['assumptions'][k]['value'] is not True for k in entry.existing.BASIC):
+    if missing_basic_conditions(f,entry.existing.BASIC):
         return 'UNSUPPORTED','一致性、处理前固定网络或有限均值条件未保留。'
     if info['operator'] not in ({'FINITE_ASSIGNMENT_LAW'} | ARM_SUMMARY_OPERATORS):return 'UNSUPPORTED','当前同目标转换支持完整安排表，以及原合同中的因子化或有限混合联合律和状态均值；不能把其他资料直接视为这些信息。'
     if any(c['value'] is True for k,c in f['assumptions'].items() if k not in entry.existing.BASIC):

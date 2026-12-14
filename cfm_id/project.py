@@ -44,19 +44,58 @@ def _proposes_object_network(draft):
                 isinstance(value(k),dict) and bool(value(k)) for k in ('exposure','contrast')))
 
 
-def direct_then_verify(case, call, *, network=None, network_focus=False, population_ate=False, clarification_handoff=None):
+def _route_disputes(attempts):
+    """A later independent match resolves only that field's earlier objection."""
+    route_fields = {'family', 'coverage', 'target', 'facts.target', 'target_scope_crosscheck'}
+    unresolved = {}
+    for attempt in attempts:
+        for finding in attempt.get('audit', {}).get('findings', []):
+            field = finding['field']
+            if field not in route_fields:
+                continue
+            if finding['verdict'] == 'READING_ERROR':
+                unresolved[field] = finding
+            elif finding['verdict'] == 'MATCH':
+                unresolved.pop(field, None)
+    # Coverage also summarizes source omissions. A dispute about a note
+    # with independently matched route and target fields does not justify
+    # asking the dispatcher to choose another method. Keep the stop intact.
+    if set(unresolved)=={'coverage'} and attempts:
+        from cfm_id_llm.source_role_repair import only_statement_errors
+        last_audit=next((x['audit'] for x in reversed(attempts) if x.get('audit')), {})
+        if only_statement_errors(last_audit):
+            return []
+    return list(unresolved.values())
+
+
+def direct_then_verify(case, call, *, network=None, network_focus=False, population_ate=False,
+                       clarification_handoff=None, network_flow='draft_first'):
     """Preserve the draft; optionally source-audit plain ATE before native dispatch."""
     from cfm_id_llm.schemas import BusinessCase
     from cfm_id_llm.direct_answer import network_request
     from .direct_verification import verify
+    from cfm_id_llm.network_files import NetworkTable
+    if network_flow not in ('draft_first', 'source_first', 'source_parallel', 'joint_checked'):
+        raise ValueError('UNKNOWN_NETWORK_FLOW')
     if isinstance(case,BusinessCase):
         case=case.model_dump(mode="json")
+    if clarification_handoff:
+        from cfm_id_llm import source_revision
+        clarification_handoff, prepared = source_revision.resume(
+            case, clarification_handoff, call, network=network, enabled=population_ate and not network_focus)
+        if prepared is not None:
+            return prepared
     if network is not None:
         from cfm_id_llm import network_file_binding
         transport_call=call
         def call(request,stage):
             if stage.startswith(('joint_source_read','joint_source_format')):
                 request,binding=network_file_binding.prepare_claim_request(request,network)
+                if case.get('response_language') == 'en':
+                    request = dict(request, system_prompt=request['system_prompt'] +
+                        '\nIn English sources, preserve the original names for the assigned intervention '
+                        'and the outcome in study.treatment and study.outcome. Distinguish the offer or '
+                        'assignment from actual use. Apply a refusal only to the claim the source rejects.')
                 return network_file_binding.expand_claim_answer(transport_call(request,stage),binding)
             return transport_call(request,stage)
     if clarification_handoff:
@@ -73,18 +112,32 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
     # An explicitly imported network is stronger routing evidence than wording
     # heuristics (e.g. "合作站" need not contain the keyword "邻居"). This only
     # chooses the existing response contract; it grants no scientific license.
-    draft = call(network_request(case, network_focus=network_focus or network is not None), "direct_draft")
+    draft_request=network_request(case, network_focus=network_focus or network is not None)
+    selection=None
+    if (network_flow!='draft_first' and population_ate and not network_focus
+            and type(network) is NetworkTable):
+        from .direct_verification import bound_network
+        from cfm_id_llm import network_source_plan
+        bound_network(case,network)
+        if network_flow=='joint_checked' and not clarification_handoff:
+            from cfm_id_llm import joint_network_plan
+            selection,draft=joint_network_plan.collect(case,network,call,draft_request)
+        else:
+            selection,draft=network_source_plan.independent(
+                case,network,clarification_handoff,call,draft_request,parallel=network_flow=='source_parallel')
+    else:
+        draft=call(draft_request,'direct_draft')
     report=verify(case, draft, network=network, network_focus=network_focus)
     if population_ate:
         from . import joint_natural_entry
         from . import iv_natural_entry
-        if iv_natural_entry.proposed(case,draft):
+        if selection is None and iv_natural_entry.proposed(case,draft):
             prepared=iv_natural_entry.prepare(case,report,call)
             if prepared is not None:return prepared
         from cfm_id_llm import network_source_route
         network_readers={'NETWORK_OBSERVATIONAL_EFFECTS','NETWORK_OBSERVATIONAL_POLICY',
                          'NETWORK_FINITE_POLICY','NETWORK_JOINT_MEANS','NETWORK_LOCAL_BUNDLE'}
-        hints=joint_natural_entry.route_hints(draft)
+        hints=joint_natural_entry.route_hints(draft) if selection is None else set()
         from .network_reading import object_network_case
         source_network_cue=network is not None or network_focus or object_network_case(case)
         symbolic_fallback=None
@@ -105,20 +158,24 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
             # Keep the stopped attempt; a new reader must recover and audit
             # every premise from the unchanged sources, never discard extras.
             symbolic_fallback=prepared
-        if (symbolic_network or symbolic_fallback is not None or hints.intersection(network_readers) or report.get('local_targets')
+        if (selection is not None or symbolic_network or symbolic_fallback is not None or hints.intersection(network_readers) or report.get('local_targets')
                 or ((source_network_cue or _proposes_object_network(draft)) and not hints.difference({'OTHER'}))):
             # A draft can solve a different target and hint at the wrong reader.
             # Independently read scope attributes before exposing its gaps.
-            scope=None;feedback=None;route_attempts=[]
-            for number in range(2):
-                try:
-                    raw=call(network_source_route.request(case,feedback,clarification_handoff),
-                             'network_source_route'+('_retry1' if number else ''))
-                    scope=network_source_route.check(case,raw,clarification_handoff)
-                    route_attempts.append(dict(scope=scope));break
-                except (ValueError,TypeError,KeyError) as exc:
-                    feedback=str(exc)[:2000];route_attempts.append(dict(error=feedback))
-            selected=network_source_route.select(scope) if scope else None
+            from cfm_id_llm import combined_network, network_source_plan
+            # A route hint alone cannot bind a roster and links to this request.
+            combine_mode = combined_network.mode() if isinstance(network, NetworkTable) else 'off'
+            plan=selection or network_source_plan.select(case,network,clarification_handoff,call,
+                prefetch=combine_mode in ('read','both') and combined_network.offer_local_reading(hints))
+            scope,pre_read,route_attempts,selected=plan.scope,plan.reading,plan.attempts,plan.reader
+            if selection is not None and selected is None:
+                # An unclassified attachment cannot validate an unrelated initial answer.
+                r=joint_natural_entry.stop(joint_natural_entry.base(report,case),
+                    'READING_RECHECK_REQUIRED','SOURCE_READER_SCOPE_UNRESOLVED',
+                    '需要重新核对研究目标和分配方式，暂未执行识别。')
+                r['reader_selection']=dict(reader=None,source_scope=scope,attempts=route_attempts,
+                    flow=network_flow,scientific_approval=False)
+                return r
             if (selected is None and scope and not report.get('independent_replay')
                     and (report.get('clarification_questions') or any(
                         (c.get('code')=='ANSWER_CONTRACT' and c.get('state')=='CONFLICT')
@@ -170,28 +227,25 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
                     observational_effect_entry if selected=='NETWORK_OBSERVATIONAL_EFFECTS' else
                     network_existing_entry if selected in network_existing_entry.FAMILIES else joint_natural_entry)
             def scoped_call(request,stage):
-                if stage.startswith('joint_source_audit') or stage=='joint_audit_format_retry':
-                    request=dict(request);body=json.loads(request['user_prompt'])
-                    # Only attributes actually selecting this reader constrain
-                    # its route. All study conditions/information are separately
-                    # and fully audited below; unused routing hints are not a
-                    # second scientific contract that the reader cannot edit.
-                    routing_scope=network_source_route.audit_attributes(scope)
-                    body['reader_scope_to_verify']=routing_scope
-                    body['reader_scope_contract']=network_source_route.RULES
-                    body['fields']['coverage']['reader_scope_to_verify']=routing_scope
-                    if clarification_handoff:body['fields']['coverage']['clarification_handoff_not_evidence']=clarification_handoff
-                    request['user_prompt']=json.dumps(body,ensure_ascii=False)
-                    request['system_prompt']+='\n按reader_scope_contract独立核对reader_scope_to_verify与原文及当前候选是否一致，包含实际分配方式和局部状态/完整名单的区别；只核对所列的分派属性。未传入的局部范围字段不是固定政策的必填项。完整候选中的人群、权重、全部科学条件和资料范围仍逐项完整审核。路线提示不是证据，不要沿错误入口改问或索要该题不需要的材料。范围不符在coverage中判READING_ERROR。'
+                nonlocal pre_read
+                if stage=='joint_source_read' and selected==plan.reader and pre_read is not None:
+                    # Single use. Repairs and changes of route must read the sources afresh.
+                    answer,pre_read=pre_read,None
+                    return answer
+                if stage.startswith(('joint_source_audit','joint_audit_format_retry')):
+                    request=network_source_route.scoped_audit(request,scope,clarification_handoff)
                 return call(request,stage)
-            prepared=module.prepare(case,report,scoped_call)
+            reader_call=scoped_call
+            if pre_read is not None and module is local_bundle_entry and combine_mode == 'both':
+                reader_call=combined_network.with_gap_review(
+                    case, scoped_call, local_bundle_entry.preview_input_gaps)
+            prepared=module.prepare(case,report,reader_call)
             recovery=None
             # A source auditor can identify that the chosen contract cannot
             # express the question. Reconsider source attributes once; never
             # try methods until one happens to identify a different target.
             entry=(prepared or {}).get('joint_entry',{})
-            disputes=[f for attempt in entry.get('attempts',[]) for f in attempt.get('audit',{}).get('findings',[])
-                if f['verdict']=='READING_ERROR' and f['field'] in ('family','coverage','target','facts.target','target_scope_crosscheck')]
+            disputes=_route_disputes(entry.get('attempts', []))
             if prepared is None or (entry.get('state')=='READING_RECHECK_REQUIRED' and disputes):
                 recovery=dict(original_reader=selected,original_scope=scope,source_disputes=disputes,
                     previous_attempts=entry.get('attempts',[]))
@@ -217,8 +271,7 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
                     # (one subgroup question was mistaken for multiple ones).
                     # Re-audit under the corrected scope once, rather than
                     # leaving the obsolete scope attached to a sound reading.
-                    attributes=lambda value:{k:v.get('value') for k,v in value.items()
-                        if isinstance(v,dict) and 'value' in v}
+                    attributes=lambda value:{k:v['value'] for k,v in network_source_route.audit_attributes(value).items()}
                     if new_selected and (new_selected!=selected or attributes(new_scope)!=attributes(scope)):
                         selected=new_selected;scope=new_scope
                         module=(local_bundle_entry if selected=='NETWORK_LOCAL_BUNDLE' else
@@ -236,6 +289,11 @@ def direct_then_verify(case, call, *, network=None, network_focus=False, populat
             prepared['reader_selection']=dict(reader=selected,reason='INDEPENDENT_SOURCE_ATTRIBUTES',
                 original_hints=sorted(joint_natural_entry.route_hints(draft)),source_scope=scope,
                 attempts=route_attempts,scientific_approval=False)
+            if selection is not None:
+                prepared['reader_selection'].update(flow=network_flow,initial_reader=selection.reader,
+                    prefetched_local=selection.prefetch and selection.reader=='NETWORK_LOCAL_BUNDLE')
+                if network_flow=='joint_checked' and not clarification_handoff:
+                    prepared['reader_selection']['proposal_check']=selection.attempts[0]
             if recovery is not None:prepared['reader_selection']['recovery']=recovery
             if symbolic_fallback is not None:
                 prepared['reader_selection']['previous_symbolic_entry']=symbolic_fallback['joint_entry']

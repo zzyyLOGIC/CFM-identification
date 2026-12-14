@@ -14,7 +14,7 @@ def refs(case):return old.reference_catalog(bundle(case),binding=digest(case),fa
 
 def contract():
     from .network_design_reading import EXPOSURE_GUIDANCE
-    return old.SYSTEM+'\n'+old.GUIDANCE[old.OBS]+'\n'+EXPOSURE_GUIDANCE+'\n'+old.OBSERVATIONAL_OPERATOR_SEMANTICS+'\n'+old.population_contract.RULE+'\n'+old.population_contract.TIMING_SCOPES+'\n'+files('cfm_id_llm').joinpath('resources/observational_effect/SKILL.md').read_text('utf8')
+    return old.SYSTEM+'\n'+shared.SOURCE_INTERPRETATION+'\n'+old.GUIDANCE[old.OBS]+'\n'+EXPOSURE_GUIDANCE+'\n'+old.OBSERVATIONAL_OPERATOR_SEMANTICS+'\n'+old.population_contract.RULE+'\n'+old.population_contract.TIMING_SCOPES+'\n'+files('cfm_id_llm').joinpath('resources/observational_effect/SKILL.md').read_text('utf8')
 
 def request(case,feedback=None):
     req=old.make_request(bundle(case),binding=digest(case),family=old.OBS)
@@ -88,7 +88,7 @@ def fields(case,s):
     if descriptive:
         out['coverage']['descriptive_information_contract']=dict(indices=descriptive,
             allowed_fields=list(old.OtherInformation.model_fields),
-            check='这些资料使用描述型合同，不具有covered_cells、profiles或adjustment_variable字段。核对description是否保留原文的变量定义/编码、已知分布、均值覆盖与缺项；不能要求另一种合同的字段。若描述遗漏原文内容，仍判READING_ERROR；若原文自身缺少完整概率律而描述准确，应认可读取并保留缺项供数学入口判断，不能要求补造参数或删除缺失配置。')
+            check='这些资料使用描述型合同，不具有covered_cells、profiles或adjustment_variable字段。结合study与description核对变量定义/编码、已知分布、均值覆盖与缺项；同一变量、对象和时期的定义已在study中明确保存时，不要求description重复抄写。文件有自己的不同编码、范围或冲突，仍须在对应资料中明确保留，不能借用其他范围的定义。真实遗漏仍判READING_ERROR；原文自身缺少完整概率律而候选准确保留时，应认可读取并保留缺项供数学入口判断，不能要求补造参数或删除缺失配置。')
     return out
 
 def audit_request(case,s):

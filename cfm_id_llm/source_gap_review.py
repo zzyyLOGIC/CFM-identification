@@ -62,6 +62,41 @@ def binding(case,candidate,gaps):
     return digest(['source-gap-review/1',case,candidate,gaps])
 
 
+_REFERENCE = {'$ref': '#/candidate'}
+_REFERENCE_RULE = (
+    '\n[gap-input/2] 在 gaps 各项的 candidate 位置，{"$ref":"#/candidate"} 指本次请求顶层的完整 candidate。'
+    '请逐项对照该候选和原文，保留不同的局部值。引用只用于输入，不能当作证据或输出。')
+
+
+def _wire_gaps(candidate, gaps):
+    """Share only byte-identical full readings in one outbound model request.
+
+    All internal bindings and validation continue to use the expanded values.
+    Never resolve references in supplied text, local field values or replies.
+    """
+    if not isinstance(candidate, dict) or not candidate:
+        return gaps, ''
+    full = json.dumps(candidate, ensure_ascii=False, allow_nan=False)
+    saving = len(full) - len(json.dumps(_REFERENCE))
+    if saving <= 0:
+        return gaps, ''
+    replacements = []
+    for field, gap in gaps.items():
+        part = gap.get('candidate')
+        if not isinstance(part, dict):
+            continue
+        if part == _REFERENCE:
+            return gaps, ''  # A literal in the input must never become a reference.
+        if part is candidate or json.dumps(part, ensure_ascii=False, allow_nan=False) == full:
+            replacements.append(field)
+    if saving * len(replacements) <= len(_REFERENCE_RULE):
+        return gaps, ''
+    wire = dict(gaps)
+    for field in replacements:
+        wire[field] = dict(gaps[field], candidate=dict(_REFERENCE))
+    return wire, _REFERENCE_RULE
+
+
 def request(case,candidate,gaps,*,reading_contract=None):
     schema=Review.model_json_schema()
     if not any(x.get('declaration_stop') is True for x in gaps.values()):
@@ -70,10 +105,48 @@ def request(case,candidate,gaps,*,reading_contract=None):
         causes=schema['$defs']['Finding']['properties']['cause']['enum']
         causes.remove('DECLARATION_CONFIRMED')
     schema['$defs']['Finding']['properties']['field']['enum']=list(gaps)
-    schema['$defs']['Citation']['properties']['source_id']['enum']=list(sources.sources(case))
+    sources.fragment_citation_schema(schema,case)
     schema['properties']['findings'].update(minItems=len(gaps),maxItems=len(gaps))
-    return dict(system_prompt=RULES+'\n'+sources.SOURCE_INTERPRETATION+'\n'+network_population_contract.TIMING_SCOPES,user_prompt=json.dumps(dict(
-        binding=binding(case,candidate,gaps),candidate=candidate,gaps=gaps,
+    wire, reference_rule = _wire_gaps(candidate, gaps)
+    language = (
+        'Write each user-facing question in plain language, matching the original business question '
+        'even if file descriptions and field labels are in another language. '
+        'If the question about other units is genuinely unresolved, distinguish keeping the usual '
+        'assignment process from fixing exactly who received the treatment. Do not ask for this '
+        'distinction if the material already resolves it. Ask only about the flagged gap.'
+    )
+    if any(x.get('reason_code')=='TARGET_DATA_SCOPE_REQUIRED' for x in gaps.values()):
+        from .target_data_scope import rule_for
+        field = 'same_scope' if 'information' in gaps else 'matches_target'
+        language += (' ' + rule_for(field) + ' Ask only about unresolved dimensions. For a missing group link, '
+                     'ask which group the table covers. Do not ask about known periods or file types.')
+    if any(x.get('comparison_gap') for x in gaps.values()):
+        from .local_target_event_audit import REMAINDER_RULE
+        language += REMAINDER_RULE + 'Ask only about this choice unless other facts are also missing.'
+    family = candidate.get('family') if isinstance(candidate, dict) else None
+    if isinstance(family, dict) and family.get('value') == 'NETWORK_LOCAL_BUNDLE':
+        from .observed_records import scoped_questions
+        wire, focus = scoped_questions(candidate, wire)
+        language += focus
+        language += (' For local means, check for outcome-to-complete-assignment links in the '
+                     'original sources. When those population links are supplied, no additional '
+                     'joint distribution across outcomes is required. Keep gaps in those links.')
+        if any(k.endswith(('.same_scope','.target_indices')) for k in gaps):
+            from .target_data_scope import rule_for
+            language += (' '+rule_for('same_scope')+' Identify the specific unresolved dimension, '
+                         'if any. Do not ask about known facts, or ask the user for a target index. '
+                         'A table may use a shared definition from the study. Look for conflicting '
+                         'or missing measurement windows, outcomes, or subgroups.')
+    if isinstance(family, dict) and family.get('value') == 'BINARY_IV':
+        from .iv_source_reading import MODEL_SCOPE
+        language += ' ' + MODEL_SCOPE
+    if case.get('response_language') == 'en':
+        language += (
+            ' The requested response language is English. Write every non-null question in English. '
+            'Internal checks, proposed questions and guidance may be in Chinese. Do not copy their '
+            'language into the question. Retain the meaning of each verified gap.')
+    return dict(system_prompt=RULES+'\n'+language+'\n'+sources.SOURCE_INTERPRETATION+'\n'+network_population_contract.TIMING_SCOPES+reference_rule,user_prompt=json.dumps(dict(
+        binding=binding(case,candidate,gaps),candidate=candidate,gaps=wire,
         source_catalog=sources.sources(case),source_descriptions=sources.source_descriptions(case),reading_contract=reading_contract,
         output_schema=schema),ensure_ascii=False))
 

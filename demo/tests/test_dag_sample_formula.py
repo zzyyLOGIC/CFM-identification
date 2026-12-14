@@ -56,7 +56,6 @@ def test_variables_on_a_list_are_not_evidence_of_joint_observations(joint,state,
     ('coverage','OBSERVED_VARIABLE_COVERAGE_NOT_CONNECTED'),
     ('positivity','SCIENTIFIC_PREMISES_NOT_DECLARED'),
     ('refused','REQUIRED_PREMISE_NOT_ADOPTED'),
-    ('scope','TARGET_DATA_SCOPE_REQUIRED'),
     ('marginals','POPULATION_LAW_REQUIRED'),
 ])
 def test_sample_path_keeps_original_requirements(mutation,reason):
@@ -64,10 +63,23 @@ def test_sample_path_keeps_original_requirements(mutation,reason):
     if mutation=='coverage':s['dag_information']['value']['variables'].remove('Z')
     if mutation in ('positivity','refused'):
         next(x for x in s['conditions'] if x['code']=='strict_positivity')['status']='UNKNOWN' if mutation=='positivity' else 'NOT_ADOPTED'
-    if mutation=='scope':s['dag_information']['value']['matches_target']=False
     if mutation=='marginals':s['dag_information']['value'].update(kind='MARGINAL_STATISTICS',jointly_observed=False)
     r=prepared(case,s)
     assert r['joint_entry']['reason_code']==reason and not r['backend_called']
+
+
+@pytest.mark.parametrize('match,state,reason', [
+    (False, 'UNSUPPORTED', 'TARGET_DATA_SCOPE_MISMATCH'),
+    (None, 'NEEDS_INPUT', 'TARGET_DATA_SCOPE_REQUIRED'),
+])
+def test_sample_scope_mismatch_is_not_a_missing_fact(match, state, reason):
+    case, s = sample()
+    s['dag_information']['value']['matches_target'] = match
+    r = prepared(case, s)
+    e = r['joint_entry']
+    assert (e['state'], e['reason_code']) == (state, reason)
+    assert bool(r['clarification_questions']) == (match is None)
+    assert not r['backend_called'] and not r.get('condition_review')
 
 
 def test_review_does_not_silently_approve_new_science():

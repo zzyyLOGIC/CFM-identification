@@ -31,6 +31,29 @@ def document_tables(path):
     return '\n'.join(pages)
 
 
+def cited_table(catalog, source_id):
+    """Resolve one numbered sheet whose rows all have stable line references."""
+    from cfm_id.network_target_scope import table_rows, ScopeGap
+    text = catalog.get(source_id, '')
+    if not text.startswith('工作表 ') or '（第一列为原文件行号）\n' not in text:
+        return None
+    try:
+        rows = table_rows(text)
+    except (csv.Error, ScopeGap):
+        return None
+    # Single, contiguous sheet. A line reference must address one entire row.
+    lines = text.splitlines()
+    if len(rows) < 2 or len(lines) != len(rows) + 1:
+        return None
+    if any(catalog.get(f'{source_id}#L{i}') != line for i, line in enumerate(lines, 1)):
+        return None
+    header, *records = rows
+    if (not header or len(set(header)) != len(header) or any(not h.strip() for h in header)
+            or any(len(row) != len(header) for row in records)):
+        return None
+    return header, records
+
+
 def append_sources(case, tables):
     existing = {source['source_id'] for source in case['sources']}
     for table in tables:

@@ -18,11 +18,66 @@ LABELS={'instrument_independence':'工具分配与潜在处理和结果独立',
 
 def proposed(case,draft):
     if 'BINARY_IV' in workflow.route_hints(draft):return True
-    return bool(re.search(r'工具变量|instrumental variable|\bLATE\b|依从者', '\n'.join(reader.shared.sources(case).values()),re.I))
+    text='\n'.join(reader.shared.sources(case).values())
+    # LATE is a technical acronym; ordinary "late delivery/arrival" is not
+    # evidence for an IV target. Full terminology remains case insensitive.
+    return bool(re.search(r'工具变量|instrumental[- ]variables?|local average treatment effects?|依从者|\bcompliers?\b',text,re.I)
+                or re.search(r'(?i:estimate|identify|identification of|估计|识别)\s+(?i:the\s+)?LATE\b',
+                    case.get('business_question','')))
 
-def prepare(case,report,call):
+def prepare(case,report,call,*,audited_prior=None):
     report.setdefault('joint_entry',{})[choices.FLAG]=choices.VERSION
-    return workflow.prepare(case,report,call,reader_module=reader,planner=plan,gap_resolver=gaps)
+    return workflow.prepare(case,report,call,reader_module=reader,planner=plan,gap_resolver=gaps,
+                            audited_prior=audited_prior,
+                            exclusion=audited_exclusion)
+
+
+def necessary_codes(kind):
+    return [k for k in LABELS if k!='monotonicity_direction' or kind=='LATE']
+
+
+def rejection_message(case, codes):
+    if case.get('response_language')!='en':
+        return '本研究未采用或不满足本方法需要的前提：'+'、'.join(LABELS[k] for k in codes)+'。该工具变量方法不能用于本题，其他方法需另行判断。'
+    names = {'instrument_independence':'independence of the instrument from potential treatment and outcomes',
+             'exclusion_restriction':'no effect of the instrument except through treatment',
+             'no_interference':'no effects between participants',
+             'consistency_and_binary_outcome':'binary outcomes that correspond to the treatment received',
+             'positive_instrument_support':'a positive chance of each instrument value',
+             'complete_model':'a complete list of restrictions',
+             'monotonicity_direction':'no participants who respond in the opposite direction'}
+    return ('This instrumental variable method requires '+', '.join(names[k] for k in codes)
+            +'. The study rejects or contradicts that requirement. Other methods have not been ruled out.')
+
+
+def audited_exclusion(case, s, audit):
+    """A cited refusal can exclude this route even if a separate note is disputed."""
+    from cfm_id_llm.source_role_repair import cites
+    t=s['target']['value']
+    findings={f['field']:f for f in audit['findings']}
+    if (s['family']['value']!='BINARY_IV' or t['kind'] not in ('ATE','LATE')
+            or any(findings.get(k,{}).get('verdict')!='MATCH'
+                   for k in ('family','study','target','target_scope_crosscheck'))):
+        return None
+    # Never adjudicate an open choice or a conflict with another premise.
+    if any(f['verdict']!='MATCH' and (f['verdict']!='READING_ERROR' or
+            not (k=='coverage' or k.startswith(('material_notes.', 'remaining.', 'information'))))
+            for k,f in findings.items()):
+        return None
+    required=necessary_codes(t['kind'])
+    if any(sum(c['code']==k for c in s['conditions'])!=1 for k in required):
+        return None
+    rejected=[]
+    for i,c in enumerate(s['conditions']):
+        f=findings.get(f'conditions.{i}',{})
+        if (c['code'] in required and c['status'] in ('NOT_ADOPTED','CONTRADICTED')
+                and f.get('verdict')=='MATCH' and cites(c,f)):
+            rejected.append(c)
+    if rejected:
+        codes=[c['code'] for c in rejected]
+        return ('IV_PREMISE_NOT_ADOPTED', rejection_message(case,codes),
+                dict(operation=OPERATION,rejected_conditions=codes,
+                     audited_stopping_conditions=deepcopy(rejected)))
 
 def gaps(r):
     e=r['joint_entry']
@@ -42,9 +97,67 @@ def gaps(r):
     for item in located.values():item['proposed_questions']=list(dict.fromkeys(item['proposed_questions']))
     return located
 
+def _event_cells(info, study):
+    """Convert the audited file code to the binary event used by the IV library.
+
+    Legacy records use Y=1. Source cells and all their citations remain unchanged.
+    The probability, instrument and treatment coordinates are never permuted.
+    """
+    code=study.get('outcome_event_code',1)
+    if type(code) is not int or code not in (0,1):
+        raise ValueError('IV_OUTCOME_EVENT_UNRESOLVED')
+    if 'outcome_event_code' in study and (study.get('binary_coding_complete') or {}).get('outcome') is not True:
+        raise ValueError('IV_OUTCOME_EVENT_UNRESOLVED')
+    return [dict(cell,y=int(cell['y']==code)) for cell in info['cells']]
+
+
+def _event_note(study,english):
+    if 'outcome_event_code' not in study:return ''
+    code=study['outcome_event_code']
+    return (f' In the formula Y = 1 means the file records {code} for the outcome.'
+            if english else f' 公式中 Y=1 表示原表结果编码为 {code}。')
+
+
+def _empty_target_before_review(entry, problem):
+    """Only rule out a target. Never approve a premise or run a solver here.
+
+    Identical complete conditional laws are compatible with no response to the
+    invitation. Under a declared nondecreasing response the share of people
+    who would participate only when invited is then zero. Additional
+    restrictions cannot create that group while keeping these facts true.
+    Unequal laws (including equal uptake but differing outcomes) still need
+    the ordinary model compatibility check.
+    """
+    if problem.target != 'LATE' or not problem.monotonicity:
+        return None
+    reading=entry['reading']
+    if (reading['information']['value']['kind']!='EXACT_POPULATION_CONDITIONAL_LAW'
+            or reading['remaining'] or not reading['information']['evidence']):
+        return None
+    audit=entry.get('audit') or {}
+    findings={f['field']:f for f in audit.get('findings',[])}
+    if not findings or any(f['verdict']!='MATCH' for f in findings.values()):
+        return None
+    required=set(native.science_decisions(problem))
+    for i,c in enumerate(reading['conditions']):
+        if c['code']==sample_contract.RELEVANCE and c['status'] not in ('UNKNOWN','UNDECIDED'):
+            return None
+        if c['code'] in required:
+            if (c['status']!='ADOPTED' or not c['evidence']
+                    or not findings.get(f'conditions.{i}',{}).get('evidence')):
+                return None
+            required.remove(c['code'])
+    if required or not findings.get('information',{}).get('evidence'):
+        return None
+    law=problem.observed()
+    if any(law[0,d,y]!=law[1,d,y] for d in (0,1) for y in (0,1)):
+        return None
+    return str(law[0,1,0]+law[0,1,1])
+
+
 def plan(case,r):
     e=r['joint_entry'];e['operation']=OPERATION
-    s,pending_choices=choices.iv_input(e,e['reading'])
+    s,pending_choices=choices.iv_input(e,e['reading'],english=case.get('response_language')=='en')
     st=s['study']['value'];t=s['target']['value'];info=s['information']['value']
     if s['family']['value']!='BINARY_IV' or t['kind'] not in ('ATE','LATE'):
         return workflow.stop(r,'UNSUPPORTED','IV_TARGET_NOT_CONNECTED','本题不是当前二元工具变量方法支持的总体ATE或依从者LATE，未改写目标。')
@@ -52,18 +165,23 @@ def plan(case,r):
     if set(LABELS)-set(cs):raise ValueError('IV_SOURCE_CONDITIONS_OMITTED:'+','.join(sorted(set(LABELS)-set(cs))))
     # A refused premise already rules out this particular IV method. Report
     # it before requesting a population table that cannot cure that refusal.
-    necessary=[k for k in LABELS if k!='monotonicity_direction' or t['kind']=='LATE']
+    necessary=necessary_codes(t['kind'])
     rejected=[k for k in necessary if cs[k]['status'] in ('NOT_ADOPTED','CONTRADICTED')]
     if rejected:
         e['rejected_conditions']=rejected
-        return workflow.stop(r,'UNSUPPORTED','IV_PREMISE_NOT_ADOPTED',
-            '本题未采用本方法需要的前提：'+'；'.join(LABELS[k] for k in rejected)+'。不能据此使用该工具变量公式；未判定其他方法也不可能识别。')
+        return workflow.stop(r,'UNSUPPORTED','IV_PREMISE_NOT_ADOPTED',rejection_message(case,rejected))
     if not all(st.get(k,'').strip() for k in ('population','period','context','instrument','treatment','outcome')) or set(st['binary_coding'])!={'instrument','treatment','outcome'} or not all(v.strip() for v in st['binary_coding'].values()):
         missing['study']='请说明研究人群、评价时期，以及邀请或资格、实际接受服务、结果这三个变量各自0和1的含义。'
+    english=case.get('response_language')=='en'
     coding=st.get('binary_coding_complete')
     if coding is not None:
         absent=[name for role,name in (('instrument',st['instrument']),('treatment',st['treatment']),('outcome',st['outcome'])) if coding.get(role) is not True]
-        if absent:missing['study']='请说明'+ '、'.join(absent)+'中，0和1分别表示什么。'
+        if absent:
+            missing['study']=('What do 0 and 1 mean for '+', '.join(absent)+'?' if english
+                              else '请说明'+ '、'.join(absent)+'中，0和1分别表示什么。')
+    if 'outcome_event_code' in st and st['outcome_event_code'] is None:
+        missing.setdefault('study','Which file value represents the outcome you asked about, 0 or 1?'
+                           if english else '你要比较的结果在原表里记作 0 还是 1？')
     if t['treated'] is None or t['reference'] is None:missing['target']='本题是实际接受服务减去未接受，还是相反方向？'
     elif {t['treated'],t['reference']}!={0,1}:return workflow.stop(r,'UNSUPPORTED','BINARY_IV_DIRECTION_REQUIRED','现有方法支持二元实际处理的两端比较，未改写其他对比。')
     sample=info['kind']=='FINITE_SAMPLE'
@@ -72,8 +190,16 @@ def plan(case,r):
         if info['same_scope'] is not True or info.get('jointly_observed') is not True:
             missing['information']='工具或邀请、实际接受处理和结果是否来自同一批对象的共同记录，且对应本题人群和时期？'
     if info['kind'] not in ('EXACT_POPULATION_CONDITIONAL_LAW','FINITE_SAMPLE','UNKNOWN'):
-        return workflow.stop(r,'UNSUPPORTED','IV_INFORMATION_NOT_CONNECTED','现有工具变量方法需要按工具两种状态给出的处理与结果联合总体概率，当前资料形式未接入。')
-    if not sample and (info['kind']=='UNKNOWN' or info['complete'] is not True or info['same_scope'] is not True or len(info['cells'])!=8):
+        if not missing:
+            return workflow.stop(r,'UNSUPPORTED','IV_INFORMATION_NOT_CONNECTED',
+                'This method needs the joint treatment and outcome probabilities within each instrument group, or individual records containing all three variables.'
+                if english else '当前方法需要分组给出的处理和结果联合概率，或同时记录三个变量的样本。')
+        # Do not let a table classification swallow an independent factual
+        # question. A source gap review must distinguish an omission from
+        # genuinely unsupported information. Neither permits calculation.
+        missing['information']=('What does the table represent, exact probabilities within each group or observed sample records?'
+                                if english else '表格给出的是各组的确切概率，还是样本记录？')
+    elif not sample and (info['kind']=='UNKNOWN' or info['complete'] is not True or info['same_scope'] is not True or len(info['cells'])!=8):
         missing['information']='请提供同一研究下，按工具两种状态分别列出的实际处理与结果的八格总体条件概率，并说明表格是否完整。'
     required=[k for k in LABELS if k!='monotonicity_direction']
     mono=cs['monotonicity_direction']['status']
@@ -93,6 +219,17 @@ def plan(case,r):
             missing['first_stage']='本次是否采用：邀请或资格在总体上确实提高接受处理的概率？这保证所问的依从者人群存在；仅凭当前样本的参加率差不能确定。不清楚或不采用都可说明。'
         else:required.append(sample_contract.RELEVANCE)
     known=set(LABELS)|({sample_contract.RELEVANCE} if sample and t['kind']=='LATE' else set())
+    # This named slot is required for sample LATE, where sample frequencies
+    # cannot establish positive population complier mass. An unadopted slot
+    # is not an additional restriction on the other routes. For exact-law
+    # LATE the original solver checks compatibility and positive complier
+    # mass itself, including when the source explicitly asserts relevance.
+    # Keep the source record intact; never infer relevance from sample data
+    # or discard a contradictory/active restriction on a different target.
+    relevance=cs.get(sample_contract.RELEVANCE)
+    if relevance and (relevance['status'] in ('UNKNOWN','UNDECIDED','NOT_ADOPTED') or
+            (info['kind']=='EXACT_POPULATION_CONDITIONAL_LAW' and t['kind']=='LATE' and relevance['status']=='ADOPTED')):
+        known.add(sample_contract.RELEVANCE)
     extras=[c for c in s['conditions'] if c['code'] not in known]+s['remaining']
     blocked=[c for c in extras if c['status'] in ('ADOPTED','CONTRADICTED')]
     if blocked:
@@ -104,10 +241,11 @@ def plan(case,r):
         e['missing_fields']=list(missing)
         e['missing_questions']=deepcopy(missing)
         return workflow.stop(r,'NEEDS_INPUT','IV_INFORMATION_REQUIRED','本题有具体信息需要补充。',list(missing.values()))
+    event_note=_event_note(st,english)
     if sample:
         sample_contract.validate(s)
         e['problem']=dict(version=sample_contract.VERSION,reading_sha256=digest(s),output='SYMBOLIC_POPULATION_FUNCTIONAL')
-        items=[dict(code='target',label='本次比较的人群和方向',quote=t['description']),
+        items=[dict(code='target',label='本次比较的人群和方向',quote=t['description']+event_note),
             dict(code='information',label='共同样本与公式用途',quote='使用共同记录定义总体公式；不将样本比例视为已知总体，不声称已经完成总体数值相容性检查。')]
         items += [dict(code=k,label=LABELS.get(k,sample_contract.RELEVANCE_LABEL),quote=cs[k]['statement']) for k in required]
         sheet=dict(kind='joint_natural',items=items,case_sha256=digest(case),reading_binding=reader.binding(case,s),draft_sha256=r['draft_sha256'])
@@ -118,12 +256,23 @@ def plan(case,r):
     codes=list(native.SCIENCE_DECISIONS if mono=='ADOPTED' else [k for k in native.SCIENCE_DECISIONS if k!='monotonicity_direction'])
     source_ids=list(dict.fromkeys(['question',*[v['source_id'] for v in case['sources']]]))
     if len(source_ids)>30:return workflow.stop(r,'UNSUPPORTED','IV_SOURCE_COUNT_LIMIT','当前工具变量研究合同最多登记30份来源，原材料未截断。')
-    p=native.IVProblem(version=native.VERSION,target=t['kind'],cells=info['cells'],monotonicity=mono=='ADOPTED',
+    p=native.IVProblem(version=native.VERSION,target=t['kind'],cells=_event_cells(info,st),monotonicity=mono=='ADOPTED',
         instrument=st['instrument'],treatment=st['treatment'],outcome=st['outcome'],population=st['population'],
         context=st['context']+'；时期：'+st['period'],source_ids=source_ids,
         source_sha256=digest(case),assumptions=codes)
     native.validate(p);e['problem']=p.model_dump(mode='json')
-    items=[dict(code='target',label='本次比较的人群和方向',quote=t['description']),
+    if choices.enabled(e) and set(pending_choices)<={'complete_model'}:
+        rate=_empty_target_before_review(e,p)
+        if rate is not None:
+            e['target_check']=dict(kind='EMPTY_COMPLIER_GROUP',takeup_by_instrument=[rate,rate],
+                source='EXACT_POPULATION_CONDITIONAL_LAW',difference='0')
+            message=(f'Participation is {rate} in both groups. Under the stated random assignment '
+                     'and no discouragement, nobody participates only because of the invitation. '
+                     'The requested group is empty, so its average effect is undefined.' if english else
+                     f'两组的总体参加率均为 {rate}。按题中随机分配、邀请不会劝退的设定，'
+                     '没有人只因为收到邀请才参加。这个人群的平均效果没有定义。')
+            return workflow.stop(r,'UNSUPPORTED','NO_POSITIVE_COMPLIER_MASS_LATE_UNDEFINED',message)
+    items=[dict(code='target',label='本次比较的人群和方向',quote=t['description']+event_note),
         dict(code='information',label='总体概率及变量编码',quote='；'.join(info_row['quote'] for info_row in s['information']['evidence']))]
     items += [dict(code=k,label=LABELS[k],quote=cs[k]['statement']) for k in required]
     sheet=dict(kind='joint_natural',items=items,case_sha256=digest(case),reading_binding=reader.binding(case,s),draft_sha256=r['draft_sha256'])
@@ -140,7 +289,7 @@ def complete(case,report,review):
     r=plan(case,workflow.base(report,case,s,a));current=r['joint_entry']
     if r.get('condition_review')!=report.get('condition_review') or current.get('problem')!=e.get('problem'):raise ValueError('IV_REVIEW_CHANGED')
     if workflow.record_review_decisions(r,review):return r
-    prepared,pending=choices.iv_input(current,s)
+    prepared,pending=choices.iv_input(current,s,english=case.get('response_language')=='en')
     decision_receipt=choices.receipt(s,prepared,pending,review)
     if decision_receipt:current['research_choice_receipt']=decision_receipt
     if current['problem'].get('version')==sample_contract.VERSION:
@@ -172,6 +321,8 @@ def complete(case,report,review):
         answer,ev=conditional_answer(doc,p.observed())
         if answer['status']!=state:raise ValueError('IV_NATIVE_DISPLAY_STATE_MISMATCH')
         certificate=dict(kind=OPERATION,target=t,study=st,answer=answer,native=nr,conditional_evidence=ev)
+        if 'outcome_event_code' in st:
+            certificate['outcome_indicator']=dict(file_value_for_event=st['outcome_event_code'],event_value=1)
     current.update(completed=True,state=state,reason_code=nr.get('reason_code'),
         native_result=dict(state=state,certificate=certificate,independent_replay=verified),
         message='识别库已核验本次工具变量结果和证书。' if verified else '识别库已返回本题的具体停止原因，未生成可交付结果。')

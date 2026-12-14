@@ -3,11 +3,13 @@ from copy import deepcopy
 import json
 import re
 from cfm_id_bridge.scientific_binding import sha
-from cfm_id_llm import joint_reading as reader
+from cfm_id_llm import joint_reading as reader, network_premises, source_revision
+from cfm_id_llm.providers.base import ProviderError
 from cfm_id_llm.compact_study import digest
 from . import dag_joint, finite_mean_joint
 from .population_ate_entry import check_review
-from . import condition_decisions
+from . import condition_decisions, network_upload_check, network_requirement_checks
+from . import dag_source_checks as graph_checks
 from . import network_mean_outer_entry as mean_outer
 
 VERSION='joint-natural-entry/1'
@@ -54,6 +56,9 @@ def proposed(case,draft):
 
 
 def base(report,case,reading=None,audit=None):
+    source_revision.validate(case, report)
+    # Rebuild this check from the source on confirmation and replay too.
+    network_upload_check.check(case, report, reading)
     r=deepcopy(report)
     for key in ('proof','effective_answer','conditional_answer','condition_review','review_record','clarification_questions'):
         r.pop(key,None)
@@ -62,6 +67,8 @@ def base(report,case,reading=None,audit=None):
     r['joint_entry']=dict(version=VERSION,case_sha256=digest(case),reading=reading,audit=audit)
     if condition_decisions.enabled(report.get('joint_entry',{})):
         r['joint_entry']['condition_confirmation_version']=condition_decisions.VERSION
+    if condition_decisions.uses_current_scope(report.get('joint_entry')):
+        r['joint_entry'][condition_decisions.SCOPE_FLAG]=condition_decisions.SCOPE_VERSION
     if 'condition_scope_version' in report.get('joint_entry',{}):
         r['joint_entry']['condition_scope_version']=report['joint_entry']['condition_scope_version']
     if condition_decisions.UNIT_CHOICE_FLAG in report.get('joint_entry',{}):
@@ -71,10 +78,19 @@ def base(report,case,reading=None,audit=None):
         r['joint_entry'][FLAG]=report['joint_entry'][FLAG]
     if mean_outer.FLAG in report.get('joint_entry',{}):
         r['joint_entry'][mean_outer.FLAG]=report['joint_entry'][mean_outer.FLAG]
+    observed=report.get('joint_entry',{}).get(mean_outer.OBSERVED_FLAG)
+    if (observed in (mean_outer.OBSERVED_VERSION,mean_outer.OBSERVED_REVIEW)
+            and ((reading or {}).get('family') or {}).get('value')=='NETWORK_OBSERVATIONAL_POLICY'):
+        r['joint_entry'][mean_outer.OBSERVED_FLAG]=observed
+    if (report.get('joint_entry',{}).get(graph_checks.FLAG)==graph_checks.VERSION
+            and ((reading or {}).get('family') or {}).get('value')=='DAG_JOINT'):
+        r['joint_entry'][graph_checks.FLAG]=graph_checks.VERSION
     return r
 
 
 def stop(r,state,reason,message,questions=None):
+    if state == 'REVIEW_REQUIRED':
+        source_revision.bind_review(r)
     r['joint_entry'].update(state=state,reason_code=reason,message=message)
     # Two audited fields may point to the same ambiguity. Preserve every
     # finding in the audit, but ask the identical question only once.
@@ -119,20 +135,89 @@ def active_graph_restrictions(s):
     return [c for c in [*s.get('constraints',[]),*s.get('mean_orders',[]),*given] if c['status']!='NOT_ADOPTED']
 
 
-def required_source_conditions(s):
+def required_source_conditions(s, entry=None):
     """The same method requirements for admission and early stopping."""
     family=s['family']['value']
     required=list(DAG_REQUIRED if family=='DAG_JOINT' else NET_REQUIRED)
     if family=='DAG_JOINT':
+        # Consistency is already part of the structural-model interpretation.
+        # Preserve an explicit declaration (including refusal) in source and
+        # scientific review; do not mistake it for an extra response equation.
+        consistency=next((c for c in s['conditions'] if c['code']=='consistency'),None)
+        if consistency is not None and (consistency['status']!='UNKNOWN' or consistency['evidence']):
+            required.append('consistency')
         unit=next((c for c in s['conditions'] if c['code']=='no_between_unit_interference'),None)
         if unit is not None and (unit['status']!='UNKNOWN' or unit['evidence']):
             required.append('no_between_unit_interference')
     elif family=='NETWORK_JOINT_MEANS':
         if ((s.get('design') or {}).get('value') or {}).get('kind')=='two_stage_quota_mixture_binary_v2_7':
             required.append('first_stage_exclusion')
-        if any(c['code']=='finite_first_moments' for c in s['conditions']):
+        # The finite coordinate model separately checks each rational bound.
+        # An uncited empty schema slot has the same effect as an absent one.
+        if any(c['code']=='finite_first_moments' and not (
+                condition_decisions.uses_current_scope(entry) and condition_decisions.unasserted(c))
+                for c in s['conditions']):
             required.append('finite_first_moments')
     return required
+
+
+def _network_refusal(case, reading, audit):
+    """A matched global refusal can stop this route, never certify it.
+
+    Use only premises required by all methods of these readers. A dispute
+    about source type cannot make such a premise available. Keep the whole
+    dispute in the report. Any other objection still requires normal review.
+    """
+    from cfm_id_llm.source_role_repair import cites
+    family = (reading.get('family') or {}).get('value')
+    if family not in ('NETWORK_LOCAL_BUNDLE', 'NETWORK_FINITE_POLICY',
+                      'NETWORK_OBSERVATIONAL_POLICY', 'NETWORK_JOINT_MEANS'):
+        return None
+    findings = {f['field']: f for f in audit['findings']}
+    targets = [k for k in findings if k in ('target','network_target') or k.startswith('targets.')]
+    if not targets or any(findings.get(k, {}).get('verdict') != 'MATCH'
+                          for k in ('family','study','network','target_scope_crosscheck',*targets)):
+        return None
+    disputed = False
+    for key, item in findings.items():
+        if item['verdict'] == 'MATCH':
+            continue
+        # An open question about records cannot undo a global refusal.
+        # An open target, condition, or general coverage question can.
+        if key != 'information' and not key.startswith('information.'):
+            if key != 'coverage' or item['verdict'] != 'READING_ERROR':
+                return None
+        disputed = True
+    labels = {'consistency': 'the link between recorded outcomes and the actual assignment',
+              'fixed_network': 'the assumption that the network was fixed before assignment'}
+    for code, label in labels.items():
+        rows = [(i,c) for i,c in enumerate(reading['conditions']) if c['code']==code]
+        if len(rows) != 1:
+            continue
+        i, row = rows[0]
+        if code == 'fixed_network' and family == 'NETWORK_FINITE_POLICY':
+            from .whole_assignment import candidate
+            if candidate(case, reading, audit):
+                # This separate method does not consume a graph. The refusal
+                # remains in the reading and is never converted to approval.
+                continue
+        finding = findings.get(f'conditions.{i}', {})
+        if (row['status']=='NOT_ADOPTED' and not row.get('local_scope')
+                and row.get('target_indices') is None and row.get('covered_nodes') is None
+                and row.get('all_assignments') is not False
+                and finding.get('verdict')=='MATCH' and cites(row,finding)):
+            if case.get('response_language')=='en':
+                message = f'This method requires {label}, which the study explicitly rejects. '
+                if disputed:
+                    message += 'The data source review remains unresolved. '
+                message += 'No result was calculated.'
+            else:
+                message = '材料明确不采用本方法所需的前提“'+LABELS[code]+'”。'
+                if disputed:
+                    message += '资料范围仍有分歧。'
+                message += '未计算结果。'
+            return row, message
+    return None
 
 
 def audited_premise_stop(case,r):
@@ -157,6 +242,8 @@ def audited_premise_stop(case,r):
         record['operation']='DAG_JOINT_ID' if family=='DAG_JOINT' else 'FINITE_MEAN_JOINT'
         record['unhandled_declarations']=extra
         return stop(r,'UNSUPPORTED','UNEXPRESSED_ADDITIONAL_RESTRICTION',
+            'This method cannot check all the stated restrictions together. No result was calculated.'
+            if case.get('response_language')=='en' else
             '材料还包含：'+'；'.join(c['statement'] for c in extra)+
             '。当前方法尚未连同这些信息一起核验，未忽略它们继续计算；这不是已证明不可识别。')
     required=required_source_conditions(s);rejected=[]
@@ -165,7 +252,18 @@ def audited_premise_stop(case,r):
         if not c['evidence'] or not matched('conditions.'+str(i)):continue
         if c['code']=='first_stage_exclusion' and not matched('design'):continue
         rejected.append(deepcopy(c))
-    if not rejected:return None
+    if not rejected:
+        # An explicitly different source cannot be made applicable by a
+        # confirmation. Keep even unresolved objections in the audit.
+        from cfm_id_llm import target_data_scope as scope
+        pair=scope.fields(s)
+        if (pair and a.get('target_data_scope_version')==scope.VERSION
+                and all(matched(k) for k in pair)
+                and s[pair[1]]['value']['matches_target'] is False
+                and scope.decision(a['target_data_scope']) is False):
+            record['operation']='DAG_JOINT_ID' if family=='DAG_JOINT' else 'FINITE_MEAN_JOINT'
+            return scope_stop(case,r,pair[1])
+        return None
     record['operation']='DAG_JOINT_ID' if family=='DAG_JOINT' else 'FINITE_MEAN_JOINT'
     record['audited_stopping_conditions']=rejected
     return stop(r,'UNSUPPORTED','REQUIRED_PREMISE_NOT_ADOPTED',
@@ -173,38 +271,100 @@ def audited_premise_stop(case,r):
         '。本路线停止，未替换假设；这不是任何方法下都不可识别的证明。')
 
 
-def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None,diagnose_stop=None):
+def current_protocol(report):
+    """Use the same planning rules for new reads and checking a pending question."""
     report=deepcopy(report)
     report.setdefault('joint_entry',{})['condition_confirmation_version']=condition_decisions.VERSION
+    report['joint_entry'][condition_decisions.SCOPE_FLAG]=condition_decisions.SCOPE_VERSION
     report['joint_entry'][condition_decisions.UNIT_CHOICE_FLAG]=condition_decisions.UNIT_CHOICE_VERSION
     report['joint_entry'][mean_outer.FLAG]=mean_outer.VERSION
+    report['joint_entry'][mean_outer.OBSERVED_FLAG]=mean_outer.OBSERVED_REVIEW
+    report['joint_entry'][graph_checks.FLAG]=graph_checks.VERSION
+    return report
+
+
+def merge_audited_gaps(reading, audit, planned):
+    """Keep a single reproducible question inventory for review and continuation."""
+    proposed = {f['field']:dict(candidate=reading,reason_code='AUDITOR_REQUESTED_CLARIFICATION',
+                audit_finding=f,proposed_questions=[f['question']])
+                for f in audit['findings'] if f['verdict']=='NEEDS_CLARIFICATION'}
+    for field, gap_item in planned.items():
+        if not gap_item.get('declaration_stop'):
+            proposed.setdefault(field, gap_item)
+            if 'comparison_gap' in gap_item:
+                proposed[field]['comparison_gap'] = gap_item['comparison_gap']
+    return proposed
+
+
+def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None,diagnose_stop=None,
+            scope_boundary=None,exclusion=None,audited_prior=None):
+    report=current_protocol(report)
     source_reader=reader_module or reader
     planner=planner or plan
     if diagnose_stop is None and source_reader is reader and planner is plan:
         diagnose_stop=audited_premise_stop
     feedback=None; attempts=[];audit_repairs=[];reading_repairs=[];gap_reviews=[];semantic_repairs=[]
     field_repair=None
+    rejected_binding=None
     for attempt in range(2):
-        raw=None;semantic=None
+        raw=None;semantic=None;role_change=None;role_review=None
         suffix='' if attempt==0 else '_retry1'
         try:
             if field_repair is not None:
+                from cfm_id_llm import source_role_repair
                 from cfm_id_llm.source_field_repair import apply as apply_field_repair
-                raw=apply_field_repair(field_repair,call(field_repair['request'],'joint_source_read'+suffix))
+                response=call(field_repair['request'],'joint_source_read'+suffix)
+                if field_repair.get('kind') == source_role_repair.VERSION:
+                    raw,role_change=source_role_repair.apply(field_repair,response)
+                else:
+                    raw=apply_field_repair(field_repair,response)
             else:raw=call(source_reader.request(case,feedback),'joint_source_read'+suffix)
             inspect_current=getattr(source_reader,'inspect_current',source_reader.inspect)
             try:s=inspect_current(case,raw)
             except (ValueError,TypeError,KeyError) as exc:
-                if reading_repairs:raise
+                # A failed patch never authorizes a rewrite of unrelated fields.
+                if reading_repairs or field_repair is not None:raise
                 reading_repairs.append(dict(raw=raw,error=str(exc)))
                 repair_feedback=dict(format_error=str(exc)[:2000],prior_source_findings=feedback,
                     instruction='根据同一份原文重新提交完整合同。修正字段形状，不自行删条件、改目标或把重试说明当证据。')
                 raw=call(source_reader.request(case,repair_feedback),'joint_source_format_retry')
                 s=inspect_current(case,raw)
+            # New readings only. Stored readings retain their original audit
+            # and binding. Do not spend a semantic audit on invented labels.
+            if getattr(source_reader, 'SOURCE_EXCERPTS', None):
+                from cfm_id_llm.source_excerpts import check as check_excerpts
+                check_excerpts(s, source_reader.SOURCE_EXCERPTS, audited_prior=audited_prior)
+            # Compare the actual table before spending a call auditing the
+            # reading. An inconsistent field can use the one existing repair.
+            network_upload_check.check(case, report, s)
+            # Never ask for a different verdict on an unchanged rejected
+            # reading. Retain the prior objections, with no execution rights.
+            # A changed reading must pass a new full independent audit.
+            if rejected_binding is not None and source_reader.binding(case,s)==rejected_binding:
+                attempts[-1]['unchanged_reread']=dict(
+                    reading_binding=rejected_binding,paths=(field_repair or {}).get('paths',[]),
+                    action='RETAIN_ADVERSE_AUDIT')
+                break
             request=source_reader.audit_request(case,s)
-            audit_raw=call(request,'joint_source_audit'+suffix)
+            if role_change:
+                request=source_role_repair.audit_request(request,s,role_change)
             check_current=getattr(source_reader,'check_audit_current',source_reader.check_audit)
-            try:a=check_current(case,s,audit_raw)
+            def check_full(response):
+                if role_change and isinstance(response,dict):
+                    response={k:v for k,v in response.items() if k!='statement_roles'}
+                return check_current(case,s,response)
+            audit_raw=None
+            try:
+                try:
+                    audit_raw=call(request,'joint_source_audit'+suffix)
+                except ProviderError as error:
+                    # The transport rejected the entire document. Never pick one of
+                    # two conflicting values or pass a partial audit to the checker.
+                    if error.code!='DUPLICATE_JSON_KEY':
+                        raise
+                    raise ValueError('DUPLICATE_JSON_KEY: Return a fresh complete audit. '
+                                     'Write each key once per object, including question.') from error
+                a=check_full(audit_raw)
             except ValueError as exc:
                 # At most one audit-format repair per independently read
                 # candidate (two candidates total). An earlier repair must not
@@ -214,7 +374,28 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                 body=json.loads(request['user_prompt'])
                 body['format_feedback_not_evidence']=str(exc)+' 候选和原文未变，重新逐项核对，不允许默认MATCH。'
                 request=dict(request,user_prompt=json.dumps(body,ensure_ascii=False))
-                a=check_current(case,s,call(request,'joint_audit_format_retry'+suffix))
+                audit_raw=call(request,'joint_audit_format_retry'+suffix)
+                # A second malformed audit says nothing about the correctness
+                # of the source reading. Retain it and stop. Only a valid
+                # substantive objection can authorize a source reread here.
+                try:
+                    if isinstance(exc, network_premises.MissingCitation):
+                        audit_raw=exc.retain_objections(audit_raw)
+                    a=check_full(audit_raw)
+                except (ValueError,TypeError,KeyError) as invalid:
+                    audit_repairs[-1].update(rejected_retry=audit_raw,retry_error=str(invalid))
+                    attempts.append(dict(error=str(invalid)[:2000],raw_reading=raw))
+                    break
+            if role_change:
+                try:
+                    role_review=source_role_repair.check(s,a,role_change,audit_raw.get('statement_roles'))
+                except ValueError as exc:
+                    # Preserve the second review for inspection without admitting
+                    # it as an approved reading or a reason to switch methods.
+                    attempts.append(dict(error=str(exc), raw_reading=raw, disputed_review=a,
+                        field_repair=dict(binding=field_repair['binding'],paths=field_repair['paths'],
+                            statement_roles=audit_raw.get('statement_roles'))))
+                    break
             original_audit=deepcopy(a)
             if not any(x['verdict']=='READING_ERROR' for x in a['findings']) and hasattr(source_reader,'semantic_request'):
                 semantic_raw=call(source_reader.semantic_request(case,s),'joint_condition_semantics'+suffix)
@@ -251,15 +432,59 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
             if field_repair is not None:
                 attempts[-1]['field_repair']=dict(binding=field_repair['binding'],paths=field_repair['paths'],
                     unchanged_fields_preserved=True,independent_full_audit=True)
+                if role_review:
+                    attempts[-1]['field_repair']['classification']=role_review
             field_repair=None
             if hasattr(source_reader,'wire_normalizations'):
                 attempts[-1]['wire_normalizations']=source_reader.wire_normalizations(raw)
             if semantic is not None:
                 attempts[-1].update(original_audit=original_audit,condition_evidence=semantic)
+            if a.get('information_scopes'):
+                from .recorded_treatment import mismatch
+                problem = mismatch(case, s, a)
+                if problem:
+                    stopped = stop(base(report, case, s, a), 'UNSUPPORTED',
+                                   problem['cause'], problem['reason'])
+                    stopped['joint_entry'].update(input_diagnostics=[problem], attempts=attempts,
+                        audit_repairs=audit_repairs, reading_repairs=reading_repairs,
+                        semantic_repairs=semantic_repairs, gap_reviews=gap_reviews)
+                    return stopped
+            # A matched refusal remains decisive when the source type is
+            # clear but unsupported. Do not hide it behind a later data check.
+            blocker = exclusion(case,s,a) if exclusion else None
+            refusal = None if blocker else _network_refusal(case, s, a)
+            if refusal:
+                row, message = refusal
+                blocker = ('REQUIRED_PREMISE_NOT_ADOPTED',message,
+                           dict(audited_stopping_conditions=[deepcopy(row)]))
+            # Early diagnostics are one-way. They retain the whole audit and
+            # cannot turn an unresolved field into a review or solver input.
+            if blocker:
+                reason,message,diagnostic=blocker
+                stopped = stop(base(report,case,s,a),'UNSUPPORTED',reason,message)
+                stopped['joint_entry'].update(**diagnostic,
+                    unresolved_source_findings=deepcopy([f for f in a['findings'] if f['verdict']!='MATCH']),
+                    attempts=attempts,
+                    audit_repairs=audit_repairs, reading_repairs=reading_repairs,
+                    gap_reviews=gap_reviews, semantic_repairs=semantic_repairs)
+                return network_requirement_checks.annotate(case, stopped)
             if errors:
+                if scope_boundary is not None:
+                    # A reader may diagnose a source-supported limit only.
+                    # The disputed reading cannot reach the planner here.
+                    boundary=scope_boundary(case,s,a)
+                    if boundary:
+                        reason,message=boundary
+                        stopped=stop(base(report,case,s,a),'UNSUPPORTED',reason,message)
+                        stopped['joint_entry'].update(unresolved_source_findings=deepcopy(errors),
+                            attempts=attempts, audit_repairs=audit_repairs, reading_repairs=reading_repairs,
+                            gap_reviews=gap_reviews, semantic_repairs=semantic_repairs)
+                        return stopped
                 feedback=errors
+                rejected_binding=source_reader.binding(case,s)
                 from cfm_id_llm.source_field_repair import request as field_repair_request
-                field_repair=field_repair_request(case,source_reader,raw,errors)
+                if not attempt:
+                    field_repair=field_repair_request(case,source_reader,raw,errors,reading=s,audit=a)
                 continue
             # A source-audited unsupported restriction is already decisive for
             # stopping. Never approve a disputed field or run a solver here.
@@ -273,18 +498,14 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                     return stopped
             if questions:
                 from cfm_id_llm import source_gap_review
-                proposed={f['field']:dict(candidate=s,reason_code='AUDITOR_REQUESTED_CLARIFICATION',
-                    audit_finding=f,proposed_questions=[f['question']]) for f in a['findings'] if f['verdict']=='NEEDS_CLARIFICATION'}
                 # Read-only planning can discover independent gaps such as an
                 # unknown treatment code. Collect them in this same question
                 # review, instead of waiting for another submission. No
                 # disputed candidate is approved or sent to a solver here.
                 preview=planner(case,base(report,case,s,a))
-                if preview['joint_entry'].get('state')=='NEEDS_INPUT':
-                    planned_gaps=(gap_resolver or proposed_gaps)(preview)
-                    for field,gap_item in planned_gaps.items():
-                        if not gap_item.get('declaration_stop'):
-                            proposed.setdefault(field,gap_item)
+                planned_gaps=((gap_resolver or proposed_gaps)(preview)
+                              if preview['joint_entry'].get('state')=='NEEDS_INPUT' else {})
+                proposed=merge_audited_gaps(s,a,planned_gaps)
                 gap=source_gap_review.check(case,s,proposed,call(source_gap_review.request(case,s,proposed,
                     reading_contract=json.loads(request['user_prompt']).get('reading_contract')),'joint_audit_question_review'+suffix))
                 gap_reviews.append(gap)
@@ -305,7 +526,9 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
             if s['family']['value']=='OTHER' and not questions:return None
             r=base(report,case,s,a)
             if semantic is not None:r['joint_entry']['condition_evidence']=semantic
-            if questions:r=stop(r,'NEEDS_INPUT','SOURCE_AMBIGUITY','请说明材料中这几处含糊的地方。',questions)
+            if questions:
+                r=stop(r,'NEEDS_INPUT','SOURCE_AMBIGUITY','请说明材料中这几处含糊的地方。',questions)
+                r['joint_entry']['input_diagnostics']=gap['findings']
             else:
                 r=planner(case,r)
                 known_information_stop(r)
@@ -337,7 +560,7 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
             r['joint_entry']['reading_repairs']=reading_repairs
             r['joint_entry']['gap_reviews']=gap_reviews
             r['joint_entry']['semantic_repairs']=semantic_repairs
-            return r
+            return network_requirement_checks.annotate(case, r)
         except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
             feedback=str(exc)[:2000];attempts.append(dict(error=feedback,raw_reading=raw))
             from cfm_id_llm.source_field_repair import contract_findings, request as field_repair_request
@@ -389,8 +612,10 @@ def proposed_gaps(report):
     fields={
         'POPULATION_LAW_REQUIRED':['dag_information'],
         'JOINT_OBSERVATIONS_REQUIRED':['dag_information'],
-        'TARGET_DATA_SCOPE_REQUIRED':['dag_information'],
+        'TARGET_DATA_SCOPE_REQUIRED':['dag_information' if s['family']['value']=='DAG_JOINT' else 'mean_information'],
         'DAG_CONTRAST_COORDINATES_REQUIRED':['dag_target'],
+        'DAG_EVENT_CODING_REQUIRED':['requested_probability'],
+        'DAG_INTERVENTION_CODING_REQUIRED':['requested_probability'],
         'EXACT_MEAN_INFORMATION_REQUIRED':['mean_information'],
         'BOUND_SCOPE_REQUIRED':['bounds'],
         'TARGET_PERIOD_REQUIRED':['network_target'],
@@ -400,8 +625,44 @@ def proposed_gaps(report):
             if s['family']['value']=='DAG_JOINT' and not s.get(k)] +
             [k for k in ('network','exposure','design','network_target','mean_information','bounds')
              if s['family']['value']=='NETWORK_JOINT_MEANS' and (not s.get(k) or s[k].get('value') is None)]}
-    return {k:dict(candidate=s.get(k),reason_code=reason,
+    gaps={k:dict(candidate=s.get(k),reason_code=reason,
         proposed_questions=report['clarification_questions']) for k in fields.get(reason,[])}
+    # Planning stops at the first blocker. Review independent gaps together
+    # when the population is unresolved, never when it is known to differ.
+    if reason=='TARGET_DATA_SCOPE_REQUIRED' and 'dag_information' in gaps and s['dag_information']['value']['matches_target'] is None:
+        coding=_event_code_questions(s)
+        if coding:
+            gaps['requested_probability']=dict(candidate=s['requested_probability'],
+                reason_code='DAG_EVENT_CODING_REQUIRED',proposed_questions=coding)
+    return gaps
+
+
+def _event_code_questions(reading):
+    return [f'{y} 的 0 和 1 分别表示什么？' for y in reader.unresolved_binary_events(reading)]
+
+
+def scope_stop(case, report, key, *, match_field='matches_target'):
+    """Keep a known mismatch separate from a missing link or a missing code."""
+    entry=report['joint_entry']
+    claim=entry['reading'][key]
+    match=claim['value'][match_field]
+    if match is True:return None
+    english=case.get('response_language')=='en'
+    scope=(entry.get('audit') or {}).get('target_data_scope') or {}
+    names={'population':('population','人群'),'outcome':('outcome','结果定义'),
+           'period':('period','时期'),'setting':('setting','研究背景')}
+    if match is False:
+        axes=[names[k][0 if english else 1] for k in names if scope.get(k)=='DIFFERENT']
+        label=', '.join(axes) if english else '、'.join(axes)
+        message=(f"The data and the question differ in {label or 'study scope'}. This method cannot transfer the result."
+                 if english else f"资料与问题的{label or '研究范围'}不同，当前方法不能直接套用这份资料。")
+        entry['input_diagnostics']=[dict(field=key,cause='INFORMATION_NOT_SUPPORTED',
+            reason=message,evidence=claim['evidence'],question=None)]
+        return stop(report,'UNSUPPORTED','TARGET_DATA_SCOPE_MISMATCH',message)
+    return stop(report,'NEEDS_INPUT','TARGET_DATA_SCOPE_REQUIRED',
+        'Check which study the data cover.' if english else '需要核对资料与本次研究的范围。',
+        ['Which population, outcome, time and setting do these data cover?' if english
+         else '这份资料对应哪些对象、结果、时期和研究背景？'])
 
 
 def plan(case,r):
@@ -434,7 +695,7 @@ def plan(case,r):
             'mean_information':'已有平均数来自样本还是总体，分别对应哪些使用情况？','bounds':'对结果或平均结果，材料给出了什么范围？'}
         return stop(r,'NEEDS_INPUT','MISSING_RESEARCH_FIELDS','材料中尚缺明确的研究信息。',
             [labels[k] for k in keys if s[k] is None or s[k]['value'] is None])
-    required=required_source_conditions(s)
+    required=required_source_conditions(s,record)
     outer=mean_outer.selected(record,s)
     if outer:
         required.remove(mean_outer.CODE)
@@ -464,6 +725,21 @@ def plan(case,r):
     restrictions=[*s['constraints'],*s.get('mean_orders',[])]
     if any(c['status'] in ('UNDECIDED','UNKNOWN') for c in [*extra,*restrictions]):
         pending=[c for c in [*extra,*restrictions] if c['status'] in ('UNDECIDED','UNKNOWN')]
+        if family=='DAG_JOINT' and pending==s['remaining']==extra and len(pending)==1:
+            from cfm_id_llm.coding_clarification import pending_code_variable
+            name=pending_code_variable(s)
+            if name:
+                boundary=scope_stop(case,r,'dag_information')
+                if boundary is not None:return boundary
+                english=case.get('response_language')=='en'
+                return stop(r,'NEEDS_INPUT','BINARY_CODE_CLARIFICATION',
+                    'Check the outcome codes.' if english else '请确认结果编码。',
+                    [f'What do 0 and 1 mean in {name}?' if english else f'{name} 中的 0 和 1 分别表示什么？'])
+        if case.get('response_language')=='en':
+            return stop(r,'NEEDS_INPUT','UNDECIDED_RESTRICTION','A detail needs clarification.',
+                [('Do you want to use this condition, rule it out, or leave it undecided? '
+                  if c['status']=='UNDECIDED' or c in restrictions else '')+
+                 c.get('statement',c.get('description','')) for c in pending])
         return stop(r,'NEEDS_INPUT','UNDECIDED_RESTRICTION','有条件尚未决定，暂时不能将它忽略。',
             [('下面这项条件本次采用、不采用，还是尚未确定？ ' if c['status']=='UNDECIDED' or c in restrictions else
               '请补充这处说明；不清楚也可以直接说明：')+c.get('statement',c.get('description','')) for c in pending])
@@ -484,12 +760,36 @@ def plan(case,r):
     # UNKNOWN, uncited proposals and explicit refusals retain their old gates.
     proposed=[c for c in required if conditions[c]['status']=='UNDECIDED'
               and conditions[c].get('evidence') and conditions[c].get('statement','').strip()]
+    derived=set()
+    if family=='DAG_JOINT' and record.get(graph_checks.FLAG)==graph_checks.VERSION:
+        support=graph_checks.check(case,s,record['audit'])
+        english=case.get('response_language')=='en'
+        if support and support['status']!='POSITIVE':
+            record['table_diagnostic']=support
+            if support['status']=='ZERO':
+                explanation=('The population table has a zero-probability combination. This method requires positive probabilities for every combination.'
+                    if english else '总体表中有概率为零的组合，当前图方法要求每种组合的概率都大于零。')
+            else:
+                explanation=('The table must list every combination once, with probabilities summing to 1. Check the table and the declared values.'
+                    if english else '请核对总体表和变量取值。每种组合应恰好出现一次，概率合计应为 1。')
+            return stop(r,'UNSUPPORTED','DAG_JOINT_TABLE_'+support['status'],explanation)
+        if support and conditions[graph_checks.CODE]['status']=='UNKNOWN':
+            record['derived_conditions']=[support]
+            derived.add(graph_checks.CODE)
+        if s['dag_information']['value']['matches_target'] is True:
+            names=graph_checks.unresolved_settings(s)
+            if names:
+                questions=[f'What do 0 and 1 mean in {name}, and which setting do you want to use?'
+                           if english else f'{name} 的 0 和 1 各代表什么？这次要设成哪一种？' for name in names]
+                return stop(r,'NEEDS_INPUT','DAG_INTERVENTION_CODING_REQUIRED',
+                    'Check the intervention coding.' if english else '请核对干预取值。',questions+_event_code_questions(s))
     pending={}
     if family in ('NETWORK_JOINT_MEANS','DAG_JOINT'):
         for code in required:
+            if code in derived:continue
             choice=condition_decisions.proposal(record,code,[conditions[code]],condition_decisions.study_scope(s))
             if choice:pending[code]=choice
-    missing=[c for c in required if conditions[c]['status']!='ADOPTED' and c not in proposed and c not in pending]
+    missing=[c for c in required if conditions[c]['status']!='ADOPTED' and c not in proposed and c not in pending and c not in derived]
     if missing:
         return stop(r,'NEEDS_INPUT','SCIENTIFIC_PREMISES_NOT_DECLARED','请明确本研究是否采用以下前提；不采用或不确定都可以说明。',
             [LABELS[c]+'：这是否是本研究采用的前提？' for c in missing])
@@ -512,9 +812,14 @@ def plan(case,r):
         if constants:
             return stop(r,'UNSUPPORTED','DECLARED_CONSTANT_VARIABLE_NOT_CONNECTED',
                 '材料把以下变量限定为唯一取值：'+'、'.join(constants)+'。当前图入口尚未按恒定变量化简，未忽略该定义继续计算。')
-        if info['matches_target'] is not True:
-            return stop(r,'NEEDS_INPUT','TARGET_DATA_SCOPE_REQUIRED','资料与本次问题的人群、结果、时期或背景尚未对齐。',
-                ['这些记录对应本次要研究的人群、时期和结果吗？若不同，请说明区别。'])
+        boundary=scope_stop(case,r,'dag_information')
+        if boundary is not None:return boundary
+        # A named event is not yet a coded event. This check precedes both
+        # graph adapters and goes through the ordinary source gap review.
+        coding=_event_code_questions(s)
+        if coding:
+            return stop(r,'NEEDS_INPUT','DAG_EVENT_CODING_REQUIRED',
+                '需要核对所问事件对应的结果编码。',coding)
         # The legacy reader represents exactly one treatment, one outcome and
         # an exact population law. Other supported set/sample inputs belong to
         # the existing joint contract, including singleton intervention sets.
@@ -564,7 +869,10 @@ def plan(case,r):
         if net['complete'] is not True or net['undirected'] is not True:
             return stop(r,'NEEDS_INPUT','COMPLETE_UNDIRECTED_NETWORK_REQUIRED','请确认关系表的方向和覆盖范围。',
                 ['关系表是否列出了本次全部对象之间的无向关系？若有遗漏或有方向，请说明。'])
-        if info['kind']!='POPULATION_MEANS_ONLY' or info['matches_target'] is not True:
+        if info['kind']=='POPULATION_MEANS_ONLY':
+            boundary=scope_stop(case,r,'mean_information')
+            if boundary is not None:return boundary
+        if info['kind']!='POPULATION_MEANS_ONLY':
             return stop(r,'NEEDS_INPUT','EXACT_MEAN_INFORMATION_REQUIRED','不能把有限记录或更丰富的分布信息简化成已知均值表。',
                 ['所列数字是本题同一时期的总体条件均值，还是样本平均数？是否还有其他总体信息？'])
         if bounds['all_assignments'] is not True or bounds['kind']=='UNKNOWN' or bounds['outcome_domain']=='UNKNOWN':
@@ -602,7 +910,8 @@ def plan(case,r):
     if family=='DAG_JOINT' and sample:
         items.append(dict(code='observed_data_scope',label='共同记录的变量与公式用途',
             quote='现有材料是有限样本，共同记录 '+', '.join(info['variables'])+'。仅输出目标观测分布的符号公式；不把样本当已知总体，不保证样本估计准确。'))
-    items.extend(dict(code=c,label=LABELS[c],quote=conditions[c]['statement']) for c in required)
+    items.extend(dict(code=c,label=LABELS[c],quote=graph_checks.review_item(
+        case,record,c,conditions[c]['statement']) if c in derived else conditions[c]['statement']) for c in required)
     items.extend(dict(code='constraint_'+str(i),label='本次采用的均值关系',quote=c['description'])
         for i,c in enumerate(s['constraints']) if c['status']=='ADOPTED')
     items.extend(dict(code='mean_order_'+str(i),label='本次采用的平均结果顺序',quote=c['description'])
@@ -617,6 +926,9 @@ def plan(case,r):
 
 
 def complete(case,report,review):
+    if 'coding_update' in report:
+        from cfm_id_llm.coding_clarification import validate
+        validate(case, report)
     if report['joint_entry'].get('operation')=='NETWORK_LOCAL_BUNDLE':
         from .local_bundle_entry import complete as complete_local
         return complete_local(case,report,review)
@@ -635,7 +947,7 @@ def complete(case,report,review):
     if report['joint_entry'].get('operation')=='NETWORK_OBSERVATIONAL_EFFECTS':
         from .observational_effect_entry import complete as complete_observed
         return complete_observed(case,report,review)
-    if report['joint_entry'].get('operation') in ('NETWORK_FINITE_POLICY','NETWORK_OBSERVATIONAL_POLICY'):
+    if report['joint_entry'].get('operation') in ('NETWORK_FINITE_POLICY','NETWORK_OBSERVATIONAL_POLICY','NETWORK_RESPONSIVE_BOUNDS','RANDOMIZED_WHOLE_ASSIGNMENT'):
         from .network_existing_entry import complete as complete_existing
         return complete_existing(case,report,review)
     entry=report['joint_entry']
@@ -700,6 +1012,7 @@ def _result_contract(report):
     result['joint_entry']={k:entry.get(k) for k in (
         'version','case_sha256','reading','audit','operation','problem','projection','condition_confirmation_version',
         'condition_scope_version','pending_review','network_mean_bound_scope_version','bound_scope',
+        condition_decisions.SCOPE_FLAG, graph_checks.FLAG, mean_outer.OBSERVED_FLAG, 'derived_conditions','unneeded_unknown_slots',
         'existing_plan','required_conditions','condition_evidence','source_condition_choices_version','research_choice_receipt',
         'state','completed','reason_code','native_result','parts')}
     return _json_number_values(result)
@@ -717,7 +1030,7 @@ def replay(case,draft,report):
             from cfm_id_llm import symbolic_mean_reading as source_reader
         if entry.get('operation')=='NETWORK_OBSERVATIONAL_EFFECTS':
             from cfm_id_llm import observational_effect_source as source_reader
-        if entry.get('operation') in ('NETWORK_FINITE_POLICY','NETWORK_OBSERVATIONAL_POLICY','NETWORK_OBSERVATIONAL_BOUNDS'):
+        if entry.get('operation') in ('NETWORK_FINITE_POLICY','NETWORK_OBSERVATIONAL_POLICY','NETWORK_OBSERVATIONAL_BOUNDS','NETWORK_RESPONSIVE_BOUNDS','RANDOMIZED_WHOLE_ASSIGNMENT'):
             from cfm_id_llm import network_existing_reading as source_reader
         s=source_reader.inspect(case,entry['reading']);a=source_reader.check_audit(case,s,entry['audit'])
         if any(x['verdict']!='MATCH' for x in a['findings']):return False

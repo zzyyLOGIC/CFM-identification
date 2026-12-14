@@ -23,6 +23,13 @@ test('long sums wrap at outer operators while retaining every signed term',()=>{
  for(const label of ['甲','乙','丙','丁','戊'])assert.ok(h.includes(label));
  assert.equal((h.match(/<mo>−<\/mo>/g)||[]).length,3);
 });
+test('long equations break at the outer equality, retaining nested labels and the final decimal',()=>{
+ const h=render('The contrast is (1/5)∑_i[E(Y_i|T=1)−E(Y_i|T=0)] = (1/5)∑_i E(Y_i|T=1) − 0.625. Next sentence.');
+ assert.equal((h.match(/<mtr[ >]/g)||[]).length,2);
+ assert.equal((h.match(/<mo>=<\/mo>/g)||[]).length,4);
+ assert.match(h,/0\.625/);
+ assert.match(h,/\. Next sentence\.$/);
+});
 test('unparseable and unsafe input is retained safely with no executable attributes or links',()=>{
  for(const raw of [String.raw`\(\notacommand{x}\)`,String.raw`\(\href{javascript:alert(1)}{open}\)`,
   String.raw`\(\htmlClass{verified}{wrong}\)`,String.raw`\(\def\a{\a}\a\)`,

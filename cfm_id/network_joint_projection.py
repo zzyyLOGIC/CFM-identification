@@ -77,7 +77,13 @@ def project(reading, source_catalog):
     for m in s['mean_information']['value']['values']:
         c=(m['node'],m['own'],m['exposure'])
         if c not in ids:raise ValueError('MEAN_CELL_NOT_REALIZABLE')
-        if c in known:raise ValueError('DUPLICATE_KNOWN_MEAN')
+        if c in known:
+            # Distinct source rows can denote the same declared coordinate.
+            # Retain every row in the source-bound reading; collapse only an
+            # exactly equal repeated value in the solver input. Conflicting
+            # values remain an error, never last-row-wins or an average.
+            if known[c]!=F(m['value']):raise ValueError('CONFLICTING_KNOWN_MEAN')
+            continue
         if support[c]<=0:raise ValueError('CONDITIONAL_MEAN_ON_ZERO_PROBABILITY_EVENT')
         known[c]=F(m['value'])
     evidence_ids=list(source_catalog)

@@ -128,6 +128,70 @@ def test_declined_finiteness_is_not_overridden_by_range():
     assert r['joint_entry']['state']=='UNSUPPORTED' and not r['backend_called']
 
 
+@pytest.mark.parametrize('name,withdrawn',[('observed','full_vector_conditional_exchangeability'),
+    ('stratum','exposure_level_conditional_exchangeability'),('nodewise','local_covariate_exposure_mean_exchangeability')])
+@pytest.mark.parametrize('domain',['binary','bounded_continuous'])
+def test_existing_bounds_reuse_bounded_moment_basis_without_adopting_missing_declaration(name,withdrawn,domain,tmp_path):
+    case,wire=fixture(name)
+    wire['study']['outcome_kind']='BINARY' if domain=='binary' else 'CONTINUOUS'
+    wire['assumptions'][withdrawn]['value']=False
+    wire['assumptions']['finite_conditional_first_moments']['value']=None
+    if domain=='bounded_continuous':
+        wire['outcome_definition_range']=dict(source_ids=wire['study']['source_ids'],lower='-2',upper='5',
+            unit='score',basis='OUTCOME_DEFINITION',scope='ALL_ORIGINAL_TARGET_POTENTIAL_OUTCOMES')
+    before=deepcopy(wire)
+    r=prepared(case,wire)
+    assert r['joint_entry']['state']=='REVIEW_REQUIRED',r
+    sheet=r['condition_review']
+    moment=next(x for x in sheet['items'] if x['code']=='finite_conditional_first_moments')
+    assert moment['derived_basis']['rule']=='BOUNDED_OUTCOME_IMPLIES_FINITE_EVENT_MEAN'
+    assert withdrawn not in [x['code'] for x in sheet['items']]
+    out=entry.complete(case,r,dict(binding=sheet['binding'],authority='SYNTHETIC_TEST',
+        decisions={x['code']:'ADOPTED' for x in sheet['items']}))
+    assert out['joint_entry']['state']=='PARTIAL',out
+    assert out['independent_replay'] and flow.replay(case,out['draft'],out)
+    facts=out['joint_entry']['reading']['facts']
+    assert facts['assumptions'][withdrawn]['value'] is False
+    assert facts['assumptions']['finite_conditional_first_moments']['value'] is None
+    assert wire==before
+    from cfm_id import joint_query_exchange as exchange
+    from demo.backend.engine import Engine,Run
+    packet=exchange.packet(case,out)
+    handoff=packet['estimate_handoff']
+    assert handoff['mode']=='REGISTER_CERTIFIED_FUNCTIONAL' and handoff['queries']==[] and handoff['sharp'] is False
+    receipt=exchange.check_packet(case['case_id'],packet)
+    assert receipt['query_count']==0 and receipt['estimator_executed'] is False
+    changed=deepcopy(out)
+    changed['joint_entry']['native_result']['certificate']['endpoint_formulas'][0]='999'
+    with pytest.raises(ValueError,match='JOINT_REPLAY_REQUIRED'):exchange.packet(case,changed)
+    engine=Engine(tmp_path);run=Run(owner='browser-owner',id=case['case_id'],case=case,synthetic=True,reading_mode='direct_verify')
+    engine.runs[run.id]=run
+    engine._finish_direct_verification(run,out)
+    assert run.stage=='RESULT' and run.result['joint_entry']['state']=='PARTIAL'
+
+
+@pytest.mark.parametrize('name,withdrawn',[('observed','full_vector_conditional_exchangeability'),
+    ('stratum','exposure_level_conditional_exchangeability'),('nodewise','local_covariate_exposure_mean_exchangeability')])
+@pytest.mark.parametrize('defect',['declined_moment','sample_extrema','observed_only','missing_consistency'])
+def test_bounds_still_require_valid_domain_and_other_retained_conditions(name,withdrawn,defect):
+    from cfm_id import observational_methods as methods
+    from research_partial.local_condition_variants import _outer_requirements
+    from research_partial.adjusted_local_bounds import requirements
+    case,wire=fixture(name)
+    wire['assumptions'][withdrawn]['value']=False
+    wire['assumptions']['finite_conditional_first_moments']['value']=False if defect=='declined_moment' else None
+    wire['outcome_definition_range']=dict(source_ids=wire['study']['source_ids'],lower='0',upper='1',unit='score',
+        basis='SAMPLE_EXTREMA' if defect=='sample_extrema' else 'OUTCOME_DEFINITION',
+        scope='OBSERVED_ONLY' if defect=='observed_only' else 'ALL_ORIGINAL_TARGET_POTENTIAL_OUTCOMES')
+    if defect=='missing_consistency':wire['assumptions']['consistency']['value']=None
+    facts=reader.inspect(case,wire)['facts'];before=deepcopy(facts)
+    if name=='observed':state,reason=_outer_requirements(facts,0,outcome_range=wire['outcome_definition_range'])
+    else:state,reason=requirements(facts,methods.STRATIFIED_EFFECT if name=='stratum' else methods.NODEWISE_EFFECT,
+        0,outcome_range=wire['outcome_definition_range'])
+    assert state=='UNSUPPORTED' and reason
+    assert facts==before
+
+
 @pytest.mark.parametrize('operator',['FINITE_ASSIGNMENT_LAW','MIXTURE_ARM_LAW','NODEWISE_MIXTURE_ARM_LAW'])
 def test_remaining_existing_information_operators_keep_native_replay(operator):
     from itertools import product

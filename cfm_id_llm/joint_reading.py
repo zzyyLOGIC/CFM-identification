@@ -13,6 +13,8 @@ from .population_ate_reading import (
 )
 from .compact_study import digest
 from .source_interpretation import RULES as SOURCE_INTERPRETATION, condition_schema, field_meanings
+from .information_semantics import roles_for
+from . import source_roles
 from pfn_pipeline._internal.identification.schemas import (
     CompleteRandomizationDesignV1, HeterogeneousBernoulliDesignV1,
     TwoGroupFixedQuotaDesignV1, ClusterBernoulliDesignV24,
@@ -20,6 +22,7 @@ from pfn_pipeline._internal.identification.schemas import (
     UnequalProbabilityFixedQuotaDesignV1, RerandomizedBalancedDesignV1)
 
 VERSION = 'joint-source-reading/1'
+OUTCOME_WINDOW = 'Preserve the stated outcome window. Do not invent its starting event: "within 30 days" alone does not say "30 days after enrollment/the campaign/treatment". Retain the original window when its anchor is unstated; ask only if a genuinely required distinction remains. Background dates are not automatic outcome-window anchors.'
 Design = Annotated[(CompleteRandomizationDesignV1 | HeterogeneousBernoulliDesignV1 |
           TwoGroupFixedQuotaDesignV1 | ClusterBernoulliDesignV24 |
           MultiGroupFixedQuotaDesignV25 | TwoStageQuotaMixtureDesignV27 |
@@ -55,7 +58,7 @@ class Condition(Strict):
 
 class MaterialNote(Strict):
     kind: Literal['DATA_DESCRIPTION','OUTPUT_REQUEST','STUDY_CONTEXT']
-    statement: str
+    statement: str = Field(description='Source content only. Never insert a question drafted by the reader.')
     evidence: list[Citation]
 
 
@@ -71,7 +74,7 @@ class DagTarget(Strict):
     conditioned_on: list[str]
     joint: bool | None
     context: str
-    period: str
+    period: str = Field(description=OUTCOME_WINDOW)
     # Values are metadata for substitution after ID; not graph variable names.
     intervention_values: dict[str, str]
     reference_intervention_values: dict[str, str] | None = Field(default=None,
@@ -100,7 +103,11 @@ class Graph(Strict):
 
 
 class DagInformation(Strict):
-    kind: Literal['FULL_JOINT_POPULATION_LAW','FINITE_SAMPLE','MARGINAL_STATISTICS','UNKNOWN']
+    kind: Literal['FULL_JOINT_POPULATION_LAW','FINITE_SAMPLE','MARGINAL_STATISTICS','UNKNOWN'] = Field(
+        description='The observed data contract records the type, variables and scope. A supplied observational '
+        'joint table stays in the bound source catalog. Cite it as evidence. Do not copy its cells into '
+        'given_probabilities (intervention probabilities only) or additional restrictions. Verify the '
+        'contents against the original table. Preserve any separate constraints and conflicting evidence.')
     variables: list[str]
     matches_target: bool | None = Field(description='资料与目标是否为同一研究人群、结果定义、评价时期及背景；不是问资料能否已经识别目标。')
     sample_size: int | None = Field(default=None,ge=0,description='仅FINITE_SAMPLE时记录这份共同记录的样本条数；总体律填null。其他试验或某处理组的人数留在各自资料说明，不填到这里。')
@@ -120,6 +127,15 @@ class Exposure(Strict):
     core_collaborators: dict[str, list[str]] | None
 
 
+def empty_exposure(claim):
+    """An optional, explicitly unknown slot makes no claim about the network.
+
+    Call only on the top-level exposure after structural validation. Preserve
+    this field for independent review and for methods that actually need it.
+    """
+    return claim == dict(value=dict(grouping='UNKNOWN', core_collaborators=None), evidence=[])
+
+
 class PolicyMass(Strict):
     assignment: dict[str, StrictInt]
     probability: str = Field(description='未来抽取这份完整名单的概率，使用精确分数字符串。不是历史设计概率，也不是评价对象权重。')
@@ -128,7 +144,7 @@ class PolicyMass(Strict):
 class NetworkTarget(Strict):
     description: str
     context: str
-    period: str
+    period: str = Field(description=OUTCOME_WINDOW)
     outcome: str
     first: dict[str, StrictInt] | list[PolicyMass]
     second: dict[str, StrictInt] | list[PolicyMass] | None
@@ -190,7 +206,7 @@ class ProbabilityQuantity(Strict):
     event: dict[str, str]
     conditioned_on: dict[str, str]
     population: str
-    period: str
+    period: str = Field(description=OUTCOME_WINDOW)
     context: str
 
 
@@ -226,13 +242,35 @@ class Reading(Strict):
         description='图题材料明确给出的干预概率数值，不含模型推算的答案。逐项保留范围、总体/样本性质及采用状态；本字段已完整表达的同一概率不用在remaining重复，其他未表达限制仍保留。')
 
 
-RULES = '''只恢复原材料，不回答数学问题，不生成审批或证明。返回所附schema的完整JSON。
+CONDITION_ROLES = '''DAG 中原文明示的一致性，用 conditions 中 code=consistency 单独保留原状态、适用范围与引用。它指观察结果等于实际执行的干预安排对应的潜在结果，是结构模型连接观察与干预的通常语义，不是额外的结果等式。不要放入 remaining，也不能只因为 recursive_scm 已填写就漏掉明确的拒绝或尚未决定。未单独声明时无需新增一项 UNKNOWN；不从其他句子编造采用决定。若原文另外限制处理版本、测量误差、跨对象相等、均值大小或数值，普通一致性不能表达这些限制，仍完整保留在专用约束或 remaining。审核分别核对普通一致性和更强声明的含义，不能仅根据条件名称或某个关键词删除额外限制。'''
+
+CONDITION_ROLES += """
+Keep explicit numerical information and separately stated restrictions, including their
+scope and source, even if they appear incompatible. Do not select one, ask the user to
+choose between them, or append your own question to a statement. Check what the source
+says. Feasibility is a separate check. Preserve genuinely ambiguous meaning or scope.
+For graph studies, keep the requested event, its observed code, and scientific assumptions separate.
+For a question about one binary event with an unspecified code, keep its plain-language
+meaning in requested_probability.event under the outcome variable, marked as coding unknown.
+Do not guess a digit or recast the missing code as an extra restriction. For a distribution
+without a requested event, leave requested_probability null. Check the intervention separately.
+Apply the condition checks in the field descriptions. Where a question field is provided,
+use the user's language. A reading with no such field records the gap and stops there.
+"""
+
+def optional_conditions(reading):
+    if reading['family']['value']=='DAG_JOINT':
+        return source_roles.GRAPH_OPTIONAL
+    return {}
+
+
+RULES = CONDITION_ROLES + '\nDAG_JOINT only. ' + source_roles.optional_rules(source_roles.GRAPH_OPTIONAL) + '\n' + '''只恢复原材料，不回答数学问题，不生成审批或证明。返回所附schema的完整JSON。
 family=DAG_JOINT：一个问题要求设置一个或多个变量后的干预分布。单变量问题treatments保留单元素，joint=false；不要人为增加第二个处理。多个变量共同设定时joint=true，先后发生的变量也可在同一个do集合里；分别问两个干预不是联合干预。只问联合分布时保留结果变量集合。intervention_values只记录明确指定取值；求一般公式时为{}。不得把业务对象当图变量。
 query_kind区分干预分布（某个事件的概率也属于分布）、给定其他变量的条件干预分布、均值和差值；conditioned_on只放目标另行要求给定的变量，普通研究背景不自动变成条件变量。不能把条件目标藏进context，不能把两个方案之差改成一份干预分布。
 图题比较两份安排下同一事件的概率时，CONTRAST的intervention_values是第一端，reference_intervention_values是要减去的第二端，outcome_event保留同一结果事件及编码。treatments包含两端共同设定的变量，两份取值字典各列全；共同固定的变量也保留。不把一般连续结果的均值差改成概率差。仅为读取两端不必填requested_probability；原文明给的额外概率仍须保留。
 family=NETWORK_JOINT_MEANS：网络固定政策或有限随机政策的均值，以及两个政策的均值之差，可包含跨均值的等式或线性不等式。first/second各为完整名单，或由assignment完整名单及probability精确分数组成的列表；方向为first减second，second=null只求first。历史design、未来名单概率和评价weights分别读取。两端共用同一对象权重、时期、结果和背景，范围冲突必须在审核指出，不能自行对齐。变量级DAG不是对象关系网。其他问题family=OTHER，不相关块填null。
 每个Claim与每条条件/约束都附逐字原文evidence，source_id严格使用source_catalog的键。不能引用模型原答。缺事实留UNKNOWN/null/空项，不补常用假设。数学式中的数字用精确分数字符串。
-DAG条件恰好记录graph_complete（直接关系及未观测共同原因完整）、recursive_scm（无环结构模型/独立外生噪声及所列潜在共同原因）、perfect_intervention（同时设定指定变量，其余机制不变）、strict_positivity（所有观测变量联合取值的总体概率严格为正）。没说用UNKNOWN。显式未观测共同原因记bidirected；不能从相关猜因果；有限样本不升级为总体联合律。有限记录保留kind=FINITE_SAMPLE、sample_size，并按原文填写jointly_observed：全部变量在同一批记录中共同测量为true；只有独立边际汇总或不同对象的记录为false；未明确为null。没有取得总体概率的精确数字，不等于不能讨论以观测联合分布为参数的符号公式；勿为得到公式伪造总体信息或正性。
+DAG基本条件必填，另保留原文明示的 consistency 和 no_between_unit_interference。基本条件包括 graph_complete（直接关系及未观测共同原因完整）、recursive_scm（无环结构模型/独立外生噪声及所列潜在共同原因）、perfect_intervention（同时设定指定变量，其余机制不变）、strict_positivity（所有观测变量联合取值的总体概率严格为正）。没说用UNKNOWN。显式未观测共同原因记bidirected；不能从相关猜因果；有限样本不升级为总体联合律。有限记录保留kind=FINITE_SAMPLE、sample_size，并按原文填写jointly_observed：全部变量在同一批记录中共同测量为true；只有独立边际汇总或不同对象的记录为false；未明确为null。没有取得总体概率的精确数字，不等于不能讨论以观测联合分布为参数的符号公式；勿为得到公式伪造总体信息或正性。
 图方法对原文声明的对象范围统一记录no_between_unit_interference（单变量、多变量相同）：不同研究对象之间没有相互影响，未说明用UNKNOWN；变量因果图本身不能证明这项条件。单变量和多变量都要保留图中的全部观测变量，未观测共同原因用bidirected表示，不可并入已知观测联合分布。用户指定调整集时仍保留为额外要求，不能偷偷交一般ID改用别的公式。
 graph.variable_definitions按原文记录各变量含义、编码与离散值域；只填写已给内容，不把二元定义或0/1编码写为remaining科学限制。一个处理可对应多个结果的联合分布，保留完整outcome集合；单处理的共同样本也不因此变成额外限制。
 区分混杂背景与额外数学限制：解释处理选择和结果为何有关、为何不能直接比较两组的定性研究背景，在原文明列因果边后可保留于material_notes的STUDY_CONTEXT，不据此新建ADOPTED限制。图边不表达效应正负，也不能从“更容易/更好”等观察关联自行推出逐人潜在结果单调性或干预均值顺序。若原文独立声明本次采用某个均值顺序、逐人单调性、概率等式/不等式、效应符号或数值限制，仍须完整保留为科学限制；不能因为涉及同一组变量就说图已覆盖。
@@ -252,7 +290,7 @@ information.sample_size保留已给样本条数；material_notes保留非科学�
 scope_matches_question只对EXACT_POPULATION记录原文已说明的范围对应：同义表达可true，不同人群/时期/背景false，未明确null；不能推测可推广。样本概率已经由information_kind排除总体数值展示，不要求填写该对齐标记或为此追问。dag_information.sample_size只能属于该FINITE_SAMPLE共同记录；不能把其他试验的人数填到完整总体联合律中。
 “考虑基线差异/控制既有混杂”若只是要求正确处理已列因果图中的共同原因，保留在目标背景及material_notes，不新增一条关于潜在结果的科学假设。若用户指定必须使用某个调整集、只能控制某些变量、指定估计程序，或另行断言给定变量后无混杂，这才是须单独保留的实质要求；不能用这条区别删除它。审核时同时核对原句、图及目标，不能只凭“考虑/控制”关键词判断。
 不要为让软件运行修改材料。字段空不等于原文没有约束。'''
-AUDIT = '''独立核对源材料与候选，检查字段语义及遗漏，不批准科学假设。
+AUDIT = CONDITION_ROLES + '\n' + '''独立核对源材料与候选，检查字段语义及遗漏，不批准科学假设。
 逐项覆盖fields，返回{binding,scientific_approval:false,findings:[{field,verdict,evidence,reason,question}]}。
 MATCH=忠实原文，包括正确保留未知；READING_ERROR=漏读/误读，question=null；NEEDS_CLARIFICATION=材料本身矛盾或含糊，question写一句具体追问。引文存在不证明支持字段。
 按source_descriptions核对用户后续回答：初始“未说明”与后续明确提供同一事实是补齐信息，不是已知事实冲突。回答已补齐却继续留null/UNKNOWN属于READING_ERROR，指出遗漏的回答与字段；后续只覆盖局部、仍不清楚或与先前明确事实矛盾则不能覆盖。历史缺项句仍在来源目录不表示它仍未解决，也不提供科学批准。
@@ -282,7 +320,8 @@ def sources(case):
 
 
 def source_descriptions(case):
-    return {s['source_id']:s.get('label','') for s in case.get('sources',[])}
+    from .study_declarations import describe_sources
+    return describe_sources(case)
 
 
 def check_citations(items, catalog):
@@ -335,15 +374,24 @@ def fragment_citation_schema(schema, case):
 
 
 def request(case, feedback=None):
+    from .target_data_scope import request_dimensions
     schema=condition_schema(Reading.model_json_schema(),())
+    request_dimensions(schema)
     schema['$defs']['LinearConstraint']['required'].append('origin_kind')
     fragment_citation_schema(schema,case)
     skill=files('cfm_id_llm').joinpath('resources/joint_reading/SKILL.md').read_text('utf8')
-    return dict(system_prompt=skill+'\n'+RULES+'\n'+SOURCE_INTERPRETATION+'\n本轮evidence只填系统给出的#L原文片段source_id，不输出quote；程序按该编号取完整原句。可以同时引用多段。不能自造编号。',user_prompt=json.dumps(dict(source_catalog=sources(case),source_descriptions=source_descriptions(case),
+    return dict(system_prompt=skill+'\n'+RULES+'\n'+SOURCE_INTERPRETATION+roles_for(case)+'\n本轮evidence只填系统给出的#L原文片段source_id，不输出quote；程序按该编号取完整原句。可以同时引用多段。不能自造编号。',user_prompt=json.dumps(dict(source_catalog=sources(case),source_descriptions=source_descriptions(case),
         output_schema=schema,reading_feedback_not_evidence=feedback),ensure_ascii=False))
 
 
+def wire_normalizations(raw):
+    from .target_data_scope import project
+    return project(raw)[1]
+
+
 def inspect(case, raw):
+    from .target_data_scope import project
+    raw,_=project(raw)
     value=Reading.model_validate(raw).model_dump(mode='json')
     # Historical bindings must not change merely because a new source field exists.
     for key in ('requested_probability','given_probabilities'):
@@ -372,8 +420,7 @@ def inspect(case, raw):
                             instruction='保留实际行号，或逐行引用连续原文；不要合并改写多行。'),ensure_ascii=False)) from exc
                 # An explicit empty/unknown exposure slot asserts no source
                 # fact. Full-assignment targets need not invent an exposure.
-                unknown_exposure=(path=='reading.exposure' and x.get('value')==
-                    {'grouping':'UNKNOWN','core_collaborators':None})
+                unknown_exposure=path=='reading.exposure' and empty_exposure(x)
                 if not x['evidence'] and not unknown_exposure and x.get('status')!='UNKNOWN' and ('status' in x or x.get('value') is not None):
                     raise ValueError('JOINT_READING_EVIDENCE_REQUIRED:'+path)
             for k,v in x.items():walk(v,path+'.'+k)
@@ -383,6 +430,22 @@ def inspect(case, raw):
     keys=[c['code'] for c in value['conditions']]
     if len(keys)!=len(set(keys)):raise ValueError('JOINT_DUPLICATE_CONDITION')
     return value
+
+
+def unresolved_binary_events(reading):
+    """Find event labels outside the documented binary alphabet, without inferring a code."""
+    target = (reading.get('dag_target') or {}).get('value') or {}
+    request = (reading.get('requested_probability') or {}).get('value') or {}
+    if target.get('query_kind') != 'INTERVENTIONAL_DISTRIBUTION' or not request:
+        return []
+    graph = (reading.get('graph') or {}).get('value') or {}
+    definitions = graph.get('variable_definitions', {})
+    event = request.get('event') or {}
+    mirror = target.get('outcome_event') or {}
+    return [y for y in target.get('outcome', [])
+            if set(definitions.get(y, {}).get('values', [])) == {'0', '1'}
+            and (y in event or y in mirror or (not event and len(target['outcome'])==1))
+            and (event.get(y) not in ('0', '1') or mirror.get(y, event.get(y)) != event.get(y))]
 
 
 def fields(reading):
@@ -429,9 +492,32 @@ def audit_request(case, reading, *, field_catalog=None, reading_contract=None, r
     schema=SourceAudit.model_json_schema()
     schema['properties']['binding'].update(const=binding(case,reading),
         description='Copy input_binding exactly. This identifier is supplied by the caller; do not calculate or invent one.')
-    schema['$defs']['Citation']=Citation.model_json_schema()
-    schema['$defs']['Citation']['properties']['source_id']['enum']=sorted(sources(case))
+    fragment_citation_schema(schema,case)
     checked_fields=fields(reading) if field_catalog is None else field_catalog
+    info=checked_fields.get('dag_information')
+    if info and (info.get('value') or {}).get('kind')=='FULL_JOINT_POPULATION_LAW':
+        # The operator consumes the observed law symbolically. All source
+        # cells are already bound by binding(case, reading), not regenerated.
+        checked_fields=dict(checked_fields,dag_information=dict(info,table_contract=
+            DagInformation.model_fields['kind'].description +
+            ' In both dag_information and coverage, check the original observed table, '
+            'variable definitions, scope and completeness. A separate numeric copy is not a field.'))
+    if 'target_scope_crosscheck' in checked_fields and (
+            reading.get('requested_probability') or
+            (reading.get('family') or {}).get('value') == 'BINARY_IV'):
+        # Separate a faithfully unresolved code from a disputed research target.
+        # This is guidance for the independent audit, never a verdict override.
+        checked_fields = dict(checked_fields)
+        checked_fields['target_scope_crosscheck'] = dict(
+            checked_fields['target_scope_crosscheck'],
+            coding_scope=(
+                'Distinguish the outcome a user asks about from the numeric encoding in a file. '
+                'Check the target, event, intervention, population, time and direction against ALL sources. '
+                'If the event is unambiguous and its missing code is already faithfully marked unknown '
+                'in the reading, this gap alone does not make the target ambiguous. The planner will ask '
+                'for that code. Require a clarification for genuinely ambiguous or conflicting targets. '
+                'An invented mapping, or a supplied code left unknown, is a reading error. '
+                'If the gap is not recorded, flag it in the relevant field.'))
     schema['$defs']['AuditFinding']['properties']['field']['enum']=list(checked_fields)
     # Encode the same verdict/question rule enforced below. Correctly retaining
     # an unknown value can MATCH; the planner will ask about required gaps.
@@ -445,16 +531,24 @@ def audit_request(case, reading, *, field_catalog=None, reading_contract=None, r
           +'\n引用证据推荐只填系统提供的#L片段source_id，quote省略或null；程序会附回该片段原文。'
         +'\n区分文字含义冲突与数学不可行：若原文明确定量条件且明确均采用，候选逐项正确保留，即使联立后可能无解也应判MATCH，交数学库核验不可行；不要求用户再次确认是否采用。只有原文对同一条件的取值、范围或采用态度互相矛盾/不明确时才追问。',user_prompt=json.dumps(dict(input_binding=binding(case,reading),
         source_catalog=sources(case),source_descriptions=source_descriptions(case),
-        reading_contract=(reading_contract or skill+'\n'+RULES)+'\n以下字段含义直接来自本轮读取Schema。按同一含义审核，不能把接口标签解释为额外数学条件：\n'+json.dumps(field_meanings(reading_schema or Reading.model_json_schema()),ensure_ascii=False),fields=checked_fields,
+        reading_contract=(reading_contract or skill+'\n'+RULES)+'\n以下字段含义直接来自本轮读取Schema。按同一含义审核，不能把接口标签解释为额外数学条件：\n'+json.dumps(field_meanings(reading_schema or condition_schema(Reading.model_json_schema(), ())),ensure_ascii=False),fields=checked_fields,
         output_schema=schema),ensure_ascii=False))
+    if reading_contract is None:
+        request['system_prompt'] += roles_for(case)
     from .design_scope_audit import augment
     from .network_completeness_audit import augment as augment_network
-    return augment_network(augment(request, reading),reading)
+    from .target_data_scope import augment as augment_scope
+    from . import network_premises
+    return network_premises.augment(augment_scope(augment_network(augment(request, reading),reading), reading), reading)
 
 
-def check_audit(case, reading, raw, *, field_catalog=None, current=False):
+def check_audit(case, reading, raw, *, field_catalog=None, current=False, bound_legacy_policy=False):
     from copy import deepcopy
+    from . import network_premises
     raw=deepcopy(raw)
+    premises=raw.pop(network_premises.KEY,None)
+    target_version=raw.pop('target_data_scope_version',None)
+    target_scope=raw.pop('target_data_scope',None)
     network_version=raw.pop('network_completeness_version',None)
     network_scope=raw.pop('network_completeness',None)
     design_version=raw.pop('design_scope_version',None)
@@ -477,7 +571,14 @@ def check_audit(case, reading, raw, *, field_catalog=None, current=False):
                 ', question应为'+expected_question+'。重新对照原文决定判定；不要为了格式通过把读取错误改成MATCH。')
     from .design_scope_audit import check
     from .network_completeness_audit import check as check_network
-    return check_network(case,reading,check(case,reading,audit,design_version,design_scope,current=current),network_version,network_scope,current=current)
+    from .target_data_scope import check as check_scope
+    audit=check_network(case,reading,check(case,reading,audit,design_version,design_scope,current=current),network_version,network_scope,current=current)
+    audit=check_scope(case,reading,audit,target_version,target_scope,current=current)
+    audit=network_premises.check(reading,audit,premises,current=current and not bound_legacy_policy)
+    if current and not bound_legacy_policy:
+        from .study_declarations import check_omissions
+        audit=check_omissions(case,reading,audit)
+    return audit
 
 
 def check_audit_current(case, reading, raw):

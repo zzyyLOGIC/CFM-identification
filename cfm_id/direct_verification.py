@@ -203,6 +203,10 @@ def bound_network(data, manifest):
     expected = table.source()
     if len(references)!=1 or any(references[0].get(k)!=v for k,v in expected.items()):
         raise ValueError("NETWORK_SOURCE_BINDING_MISMATCH")
+    descriptions = [s for s in data["sources"] if s["source_id"]=="network_description"]
+    if descriptions and (len(descriptions)!=1 or not table.description.strip()
+            or any(descriptions[0].get(k)!=v for k,v in table.description_source().items())):
+        raise ValueError("NETWORK_DESCRIPTION_BINDING_MISMATCH")
     return table
 
 

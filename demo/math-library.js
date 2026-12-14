@@ -71,6 +71,7 @@ async function select(){
  const saved=op==='reading';
  get('synthetic-label').hidden=!saved;
  get('description').textContent=saved?'导入已保存的业务读题。在下一页核对目标，逐项审查条件后进入原库。':catalog.native[op]?.description||'先检查所声明的数学问题，按原方法的审核表逐项填写。';
+ window.IdLanguage?.localize();
  const schema=saved?savedSchema:await request('/api/math-library?operation='+encodeURIComponent(op));
  if(serial===generation)get('schema').textContent=pretty(schema);
 }

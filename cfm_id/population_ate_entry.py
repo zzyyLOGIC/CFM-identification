@@ -237,6 +237,11 @@ def complete(case, report, review):
     if rebuilt["condition_review"]!=report["condition_review"]:raise ValueError("POPULATION_ATE_REVIEW_SHEET_CHANGED")
     check_review(rebuilt["condition_review"],review)
     rebuilt["review_record"]=deepcopy(review)
+    declined=[k for k,v in review["decisions"].items() if v=="DECLINED"]
+    if declined:
+        rebuilt["population_ate"]["rejected_conditions"]=declined
+        return _stop(rebuilt,"NOT_COVERED","REVIEW_PREMISE_DECLINED",
+                     "已保存本次不采用的决定，本路线已停止，没有执行计算。可修改选择后重新核对。")
     if any(v!="ADOPTED" for v in review["decisions"].values()):
         return _stop(rebuilt,"REVIEW_REQUIRED","POPULATION_ATE_PREMISES_NOT_ADOPTED",
                      "已保存本次判断。目标或所需前提尚未全部确认，没有执行计算。")

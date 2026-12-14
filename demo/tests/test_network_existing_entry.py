@@ -39,6 +39,47 @@ def finish(case,s):
     return entry.complete(case,r,dict(binding=sheet['binding'],authority='SYNTHETIC_TEST',decisions={x['code']:'ADOPTED' for x in sheet['items']}))
 
 
+@pytest.mark.parametrize('observational', [False, True])
+def test_unknown_optional_exposure_survives_for_independent_review(observational):
+    case, raw = fixture(observational)
+    raw['exposure'] = dict(value=dict(grouping='UNKNOWN', core_collaborators=None), evidence=[])
+    s = reader.inspect(case, raw)
+    assert reader.fields(s)['exposure'] == raw['exposure']
+    assert reader.binding(case, s) != reader.binding(case, dict(s, exposure=None))
+    assert prepared(case, s)['joint_entry']['state'] == 'REVIEW_REQUIRED'
+
+
+@pytest.mark.parametrize('group,partners', [
+    ('strict_majority_ties_low', None), ('OTHER', None), ('UNKNOWN', {'A':['B']})])
+def test_no_invented_exposure_without_evidence(group, partners):
+    case, raw = fixture()
+    raw['exposure'] = dict(value=dict(grouping=group, core_collaborators=partners), evidence=[])
+    with pytest.raises(ValueError, match='NETWORK_SOURCE_EVIDENCE_REQUIRED'):
+        reader.inspect(case, raw)
+
+
+def test_unknown_exposure_does_not_cover_an_unsourced_target():
+    case, raw = fixture()
+    raw['exposure'] = dict(value=dict(grouping='UNKNOWN', core_collaborators=None), evidence=[])
+    raw['target']['evidence'] = []
+    with pytest.raises(ValueError, match='NETWORK_SOURCE_EVIDENCE_REQUIRED'):
+        reader.inspect(case, raw)
+
+
+@pytest.mark.parametrize('observational', [False, True])
+def test_required_grouping_is_still_a_question(observational):
+    case, raw = fixture(observational)
+    statement = '本次采用同伴状态的均值充分性。'
+    case['sources'].append(dict(source_id='extra', text=statement, kind='OTHER'))
+    raw['conditions'].append(dict(code='mean_sufficiency', statement=statement,
+                                  status='ADOPTED', evidence=[dict(source_id='extra', quote=statement)]))
+    raw['exposure'] = dict(value=dict(grouping='UNKNOWN', core_collaborators=None), evidence=[])
+    report = prepared(case, raw)
+    assert report['joint_entry']['state'] == 'NEEDS_INPUT'
+    assert report['joint_entry']['missing_fields'] == ['exposure']
+    assert report['clarification_questions'] and not report.get('independent_replay')
+
+
 @pytest.mark.parametrize('observational',[False,True])
 def test_original_native_result_and_saved_replay(observational):
     case,s=fixture(observational);r=json.loads(json.dumps(finish(case,s)))

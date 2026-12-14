@@ -2,17 +2,22 @@
 import json
 from importlib.resources import files
 from typing import Literal
-from pydantic import Field,StrictInt
+from pydantic import Field,StrictInt,field_validator
 from . import joint_reading as shared
 from .joint_reading import Strict,Claim,Network,Exposure,Design,Condition,MaterialNote
-from .information_semantics import GUIDANCE as INFORMATION_SCOPE_GUIDANCE
-from . import information_scope_audit
-from .observed_records import SampleObservation
+from .information_semantics import GUIDANCE as INFORMATION_SCOPE_GUIDANCE, SINGLE_POLICY_SOURCE
+from . import information_scope_audit, network_evidence
+from . import whole_assignment_audit
+from .observed_records import MEASUREMENT_GUIDANCE, SampleObservation, ACTION_MEANING, RecordedAction
 from .source_interpretation import condition_schema
+from . import source_roles
+from .target_data_scope import rule_for
 
 CONDITION_CODES=('consistency','fixed_network','finite_means','randomization',
     'full_vector_exchangeability','mean_sufficiency','first_stage_exclusion',
-    'selection_on_potential_outcomes_allowed','complete_bounded_model')
+    'selection_on_potential_outcomes_allowed','complete_bounded_model',network_evidence.PERIOD_CODE)
+REPAIR_CONDITION_SLOTS=source_roles.POLICY_OPTIONAL
+ROLE_CONTEXT=source_roles.POLICY_SCOPE
 
 class OutcomeRange(Strict):
     node: str | None = Field(
@@ -52,7 +57,17 @@ class ResearcherOutcomeRange(Strict):
     )
 
 class Study(Strict):
-    treatment: str
+    treatment: str = Field(description=ACTION_MEANING)
+
+    @field_validator('treatment',mode='before',json_schema_input_type=RecordedAction)
+    @classmethod
+    def canonical_treatment(cls, value):
+        # Source readers itemize codes once. Existing source bindings and
+        # downstream contracts keep their original string representation.
+        if isinstance(value,dict):
+            return RecordedAction.model_validate(value).description()
+        return value
+
     outcome: str = Field(description='原文中的结果含义、单位、编码及已给出的好坏方向；不因方向更有利就倒置目标两端。')
     outcome_unit: str | None = Field(default=None, description='目标结果的计量单位，沿用原文。明确二元指标可写0/1，未知留null。')
     outcome_kind: Literal['binary','continuous','count','unknown'] = Field(description=
@@ -71,12 +86,39 @@ class Policy(Strict):
         description='When the future policy selection proportion is explicitly a range, preserve [lower,upper] here and probability=null. This is a choice parameter, not missing historical assignment probabilities or an extra outcome constraint.')
 
 
+DrawRule = Claim[Literal['PRESPECIFIED_RANDOM','RESPONSIVE','UNRESOLVED']]
+
+
 class Target(Strict):
-    description: str
+    description: str = Field(description=(
+        'State what each policy sets. If only allocations change, explicitly state that '
+        'subsequent responses follow naturally. Cite any shared response definition for '
+        'identical allocations in the same scope. Retain all distinct '
+        'restrictions on responses, mechanisms, and populations in their own fields.'))
     quantity: Literal['MEAN','DIFFERENCE','OTHER','UNKNOWN']
     components: list[Policy]
     reference_components: list[Policy] | None = Field(default=None,description='差值的第二端完整政策或有限混合，第一端减第二端。均值目标留null。每端概率分别归一。')
-    weights: dict[str,str]
+    draw_rule: DrawRule | None = Field(default=None,description=(
+        'Explicit selection rule for the first future mixture. Cite the rule itself. '
+        'Use PRESPECIFIED_RANDOM for an external lottery with the stated probabilities, '
+        'RESPONSIVE for selection based on performance or changing context, UNRESOLVED '
+        'for a stated but unclear rule. Absent or a single fixed plan: null.'))
+    reference_draw_rule: DrawRule | None = Field(default=None,description=(
+        'Same rule for the second mixture only. Never copy the first rule without evidence.'))
+    responsive_shares: Claim[Literal['POLICY_MARGINALS','SAMPLE_FREQUENCIES','UNKNOWN']] | None = Field(
+        default=None, description=(
+            'For a RESPONSIVE arm only, cite what the shares of the complete plans represent. '
+            'POLICY_MARGINALS means overall shares specified for the target policy in this study. '
+            'SAMPLE_FREQUENCIES means counts or frequencies in observed records only. '
+            'Use UNKNOWN if unclear. Overall shares do not imply independent selection.'))
+    weights: dict[str,str] = Field(description=(
+        'Evaluation weights for every roster unit. Use zero only for explicit exclusions. '
+        'For a stated ratio or size-weighted average keep raw relative amounts and choose '
+        'PROPORTIONAL_AVERAGE. For equal weighting or shares use exact fractions. '
+        'Keep incorrect shares intact. Do not use allocation probabilities as weights.'))
+    relative_weights: dict[str,str] | None = Field(default=None, description=(
+        'Source ratios retained by the program only for an explicitly proportional average. '
+        'Check them against the source, all exclusions, and their normalized shares in weights.'))
     distribution_complete: bool | None = Field(description='仅指未来随机政策的全部方案是否列全。观察性固定政策填null，不是问历史总体分配表是否列全。')
 
 
@@ -106,7 +148,10 @@ class Information(Strict):
     assignment_cells: list[dict[str,StrictInt]] = Field(description='实验的ASSIGNMENT_NODE_MEANS所覆盖的完整安排。观察性算子的覆盖已随assignment_masses逐行记录，本字段留空。')
     assignment_masses: list[Mass]
     signature_cells: list[SignatureCell] = Field(default_factory=list,description='仅NODE_SIGNATURE_MEANS使用：原资料覆盖的对象、本人0/1和同伴状态格子，不从希望计算的目标倒填。')
-    same_scope: bool | None
+    same_scope: bool | None = Field(description=rule_for('same_scope') + (
+        ' A policy may change the allocation while keeping the same study scope. '
+        'When a separate forecast period or setting is requested, check whether the '
+        'model or data cover it. Exact numbers alone do not establish that link.'))
     complete: bool | None = Field(description='已有资料的覆盖清单是否列完整；不是所有理论状态都有数据，也不是目标已可识别。签名格子只需原样列全实际提供的格子，正支持和目标覆盖由数学库另查。')
     observation: SampleObservation | None = None
 
@@ -141,32 +186,76 @@ class Reading(Strict):
     outcome_unit_conversions: list[Claim[UnitConversion]] = Field(default_factory=list)
     researcher_supplied_outcome_bounds: list[ResearcherOutcomeRange] = Field(default_factory=list)
     network: Claim[Network]
-    design: Claim[Design | None] | None
+    design: Claim[Design | None] | None = Field(description=(
+        'Only a historical randomized design belongs here. For documented nonrandom '
+        'allocation cite the process with value=null. Historical frequencies belong '
+        'in information.assignment_masses. Never turn those frequencies into a lottery.'))
     exposure: Claim[Exposure] | None
     mean_sufficiency_scope: Claim[SufficiencyScope] | None = None
     target: Claim[Target]
     information: Claim[Information]
     conditions: list[Condition]
-    remaining: list[Condition]
+    remaining: list[Condition] = Field(description=(
+        'Additional scientific restrictions not already expressed. Do not duplicate the '
+        'scope of the proposed change already in target.description and draw_rule. '
+        'For either policy, record the reason a decision depends on current circumstances '
+        'in material_notes with its citation, including any link to the outcome. Describing '
+        'the selection process alone adds no separate restriction on potential outcomes. '
+        'If the source also imposes a causal restriction, independence, order, numerical '
+        'relation or other premise beyond that description, retain it separately. '
+        'Keep every distinct restriction, refusal, contradiction and unresolved claim.'))
     material_notes: list[MaterialNote]=Field(default_factory=list)
 
 
 def contract():
     # Reuse the same information semantics as the maintained A4 reader. Both
     # the fresh reading and its independent source audit receive this contract.
-    return files('cfm_id_llm').joinpath('resources/network_existing/SKILL.md').read_text('utf8')+'\n'+INFORMATION_SCOPE_GUIDANCE+'\n'+shared.SOURCE_INTERPRETATION
+    skill = files('cfm_id_llm').joinpath('resources/network_existing/SKILL.md').read_text('utf8')
+    return '\n'.join((skill, INFORMATION_SCOPE_GUIDANCE, shared.SOURCE_INTERPRETATION, MEASUREMENT_GUIDANCE,
+        network_evidence.CONSISTENCY, source_roles.optional_rules(REPAIR_CONDITION_SLOTS),
+        ROLE_CONTEXT, SINGLE_POLICY_SOURCE,
+        'A supplied mean table indexed by full allocations remains ASSIGNMENT_NODE_MEANS '
+        'when outcomes elsewhere are bounded. Verify complete_bounded_model against '
+        'its own scope declaration as specified in the conditions field.'))
 
 
 def request(case,feedback=None):
     schema=condition_schema(Reading.model_json_schema(),CONDITION_CODES)
-    schema['$defs']['Citation']['properties']['source_id']['enum']=list(shared.sources(case))
+    target=schema['$defs']['Target']
+    target['properties'].pop('relative_weights')
+    target['properties']['weight_basis']=dict(type='string',enum=['NORMALIZED','PROPORTIONAL_AVERAGE'],
+        description='Only an explicit weighted average in relative units permits PROPORTIONAL_AVERAGE. '
+                    'Absolute shares and percentages, even if incomplete, must stay NORMALIZED.')
+    target['required'].append('weight_basis')
+    shared.fragment_citation_schema(schema,case)
     return dict(system_prompt=contract(),user_prompt=json.dumps(dict(source_catalog=shared.sources(case),
         source_descriptions=shared.source_descriptions(case),output_schema=schema,
         reading_feedback_not_evidence=feedback),ensure_ascii=False))
 
 
 def inspect(case,raw):
+    # The wire form has a basis and one map. Persist both maps for independent
+    # source review and replay, while older normalized targets keep their digest.
+    claim=raw.get('target') if isinstance(raw,dict) else None
+    value=claim.get('value') if isinstance(claim,dict) else None
+    if isinstance(value,dict) and 'weight_basis' in value:
+        if (value['weight_basis'] not in ('NORMALIZED','PROPORTIONAL_AVERAGE')
+                or 'relative_weights' in value or not isinstance(value.get('weights'),dict)
+                or not all(isinstance(v,str) for v in value['weights'].values())):
+            raise ValueError('POLICY_WEIGHT_BASIS_INVALID')
+        normalized,calculation=network_evidence.canonical_target(value)
+        normalized.pop('weight_basis')
+        if calculation:normalized['relative_weights']=calculation['source_weights']
+        raw=dict(raw,target=dict(raw['target'],value=normalized))
     s=Reading.model_validate(raw).model_dump(mode='json')
+    target=s['target']['value']
+    if target['relative_weights'] is None:
+        target.pop('relative_weights')
+    else:
+        _,calc=network_evidence.canonical_target(dict(weight_basis='PROPORTIONAL_AVERAGE',
+            weights=target['relative_weights']))
+        if not calc or calc['weights']!=target['weights'] or set(target['weights'])!=set(s['network']['value']['nodes']):
+            raise ValueError('POLICY_RELATIVE_WEIGHT_MISMATCH')
     # Omitted fields are part of the identity of already signed readings.
     for key in ('outcome_bounds','outcome_unit_conversions','researcher_supplied_outcome_bounds','averaging','exact_means'):
         if key not in raw:
@@ -179,7 +268,8 @@ def inspect(case,raw):
     obs=s['information']['value'].get('observation');old=raw['information']['value'].get('observation')
     if obs is not None and old is not None and 'treatment_matches_definition' not in old:
         obs.pop('treatment_matches_definition',None)
-    if 'reference_components' not in raw['target']['value']:s['target']['value'].pop('reference_components',None)
+    for key in ('reference_components','draw_rule','reference_draw_rule','responsive_shares'):
+        if key not in raw['target']['value']:s['target']['value'].pop(key,None)
     for key in ('components','reference_components'):
         for row,old in zip(s['target']['value'].get(key) or [],raw['target']['value'].get(key) or []):
             if 'probability_bounds' not in old:row.pop('probability_bounds',None)
@@ -187,7 +277,10 @@ def inspect(case,raw):
         if isinstance(value,dict):
             if 'evidence' in value:
                 value['evidence']=shared.resolve_evidence(case,value['evidence'])
-                if not value['evidence'] and value.get('status')!='UNKNOWN' and value.get('value',True) is not None:
+                # An unknown optional grouping and no collaborators assert no
+                # exposure rule. Keep the slot in fields() for the source audit.
+                missing_grouping = value is s.get('exposure') and shared.empty_exposure(value)
+                if not value['evidence'] and not missing_grouping and value.get('status')!='UNKNOWN' and value.get('value',True) is not None:
                     raise ValueError('NETWORK_SOURCE_EVIDENCE_REQUIRED')
             for v in value.values():walk(v)
         elif isinstance(value,list):
@@ -210,23 +303,75 @@ def fields(s):
     if s['family']['value']=='NETWORK_FINITE_POLICY':out.setdefault('design',dict(value=None,evidence=[]))
     for k in ('conditions','remaining','material_notes'):
         out.update({f'{k}.{i}':v for i,v in enumerate(s[k])})
-    out['target_scope_crosscheck']=dict(target=s['target'],study=s['study'],evidence=s['target']['evidence'])
-    out['coverage']=dict(candidate=s)
+    out['target_scope_crosscheck']=dict(target=s['target'],study=s['study'],evidence=s['target']['evidence'],
+        check='Verify what changes and what remains fixed. Flag a duplicate policy definition '
+              'misclassified as a separate scientific constraint, as well as any omitted constraint.')
+    if 'relative_weights' in s['target']['value']:
+        out['target_scope_crosscheck']['check']+=(
+            ' Independently verify that the source requests a proportional average with these '
+            'relative weights. Check every ratio, exclusion and resulting share. Reject rescaling '
+            'of absolute shares, an incomplete table, unstated exclusions or changed weights.')
+    for key in ('draw_rule','reference_draw_rule'):
+        claim=s['target']['value'].get(key)
+        if claim is not None:
+            out['target.value.'+key]=dict(**claim,check=(
+                'Independently check which future mixture this rule governs, what it depends on, '
+                'and whether any other intervention or outcome restriction was omitted.'))
+    shares=s['target']['value'].get('responsive_shares')
+    if shares is not None:
+        out['target.value.responsive_shares']=dict(**shares,check=(
+            'Verify the scope and source of all plan shares. Require the shares of the proposed '
+            'policy in this population. Reject sample-only rates, historical study design '
+            'probabilities, or within-group rates presented as policy marginals.'))
+    out['coverage']=dict(candidate=s,check=(
+        'Check the information claim together with cited DATA_DESCRIPTION notes. '
+        'For any omitted sample, identify evidence of its availability for analysis. '
+        'Flag missing coverage, unrepresented sources and unsupported combinations. '
+        'Check all scientific restrictions separately.'))
     return out
 
 
 def audit_request(case,s):
-    return information_scope_audit.augment_request(
+    request = information_scope_audit.augment_request(
         shared.audit_request(case,s,field_catalog=fields(s),reading_contract=contract(),
             reading_schema=condition_schema(Reading.model_json_schema(),CONDITION_CODES)),s)
+    return whole_assignment_audit.augment(request, s)
+
+
+def _audited(case, s, raw, *, current=False, **kwargs):
+    raw = dict(raw)
+    roles = raw.pop(whole_assignment_audit.KEY, None)
+    audit = information_scope_audit.check(case, s, raw, fields(s), current=current, **kwargs)
+    return whole_assignment_audit.check(s, audit, roles)
 
 
 def check_audit(case,s,raw):
-    return information_scope_audit.check(case,s,raw,fields(s))
+    return _audited(case, s, raw)
 
 
 def check_audit_current(case,s,raw):
-    return information_scope_audit.check(case,s,raw,fields(s),current=True)
+    return _audited(case, s, raw, current=True)
+
+
+def check_bound_policy(case, s, report, decision):
+    """Old completed adaptive policies required all previous audits too.
+
+    Only an exact replay of the previous decision and certificate may omit
+    the later premise classification. New or pending requests cannot.
+    """
+    entry = report['joint_entry']
+    raw = entry['audit']
+    sheet = dict(report.get('condition_review') or {})
+    token = sheet.pop('binding', None)
+    proof = report.get('proof') or {}
+    from .compact_study import digest
+    previous = ('network_premises' not in raw and entry.get('completed') is True
+                and report.get('independent_replay') is True and decision == report.get('review_record')
+                and isinstance(decision, dict) and proof.get('certificate')
+                and token == decision.get('binding') == proof.get('review_binding') == digest([sheet, raw])
+                and proof.get('source_binding') == shared.binding(case, s)
+                and proof.get('certificate') == entry['native_result']['certificate'])
+    return _audited(case, s, raw, current=True, bound_legacy_policy=previous)
 
 
 binding=shared.binding

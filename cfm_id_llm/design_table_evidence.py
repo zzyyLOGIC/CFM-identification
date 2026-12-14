@@ -24,12 +24,21 @@ def matches(case,reading,mapping,evidence):
     header,*body=rows;prob=mapping['probability_column']
     if len(set(header))!=len(header) or not set(columns.values())|{prob}<=set(header) or prob in columns.values():
         raise ValueError('DESIGN_TABLE_COLUMNS')
+    selector=mapping.get('row_filter')
+    if selector is not None:
+        if (not isinstance(selector,dict) or not selector
+                or not set(selector)<=set(header)
+                or set(selector)&(set(columns.values())|{prob})
+                or any(not isinstance(v,str) or not v.strip() for v in selector.values())):
+            raise ValueError('DESIGN_TABLE_ROW_FILTER')
     law=AssignmentSpec(_make_design(reading['design']['value']))
     net=NetworkExposureSpec(network_id='source-design-table',node_ids=nodes,undirected_edges=[])
     seen=set();total=F(0)
     for row in body:
         if len(row)!=len(header):raise ValueError('DESIGN_TABLE_ROW_SHAPE')
-        item=dict(zip(header,row));bits=tuple(item[columns[n]].strip() for n in nodes)
+        item=dict(zip(header,row))
+        if selector is not None and any(item[k].strip()!=v.strip() for k,v in selector.items()):continue
+        bits=tuple(item[columns[n]].strip() for n in nodes)
         if any(b not in ('0','1') for b in bits) or bits in seen:raise ValueError('DESIGN_TABLE_ASSIGNMENTS')
         seen.add(bits);p=F(item[prob].strip())
         if p<0 or p!=law.full_assignment_probability(net,dict(zip(nodes,map(int,bits)))):

@@ -84,6 +84,62 @@ def test_nonadopted_note_cannot_hide_a_required_named_condition():
     assert next(x for x in findings if x['field']=='facts.not_adopted_declarations.0')['verdict']=='MATCH'
 
 
+def test_declaration_scope_rule_shared_by_read_audit_and_independent_inventory():
+    from cfm_id_llm.network_extended_reading import DECLARATION_SCOPE_GUIDANCE
+    case,wire=fixture('observed');s=reader.inspect(case,wire)
+    prompts=[reader.request(case)['system_prompt'],reader.contract(),semantics.request(case,s)['system_prompt']]
+    audit=reader.audit_request(case,s)
+    assert all(DECLARATION_SCOPE_GUIDANCE in p for p in prompts)
+    assert DECLARATION_SCOPE_GUIDANCE in json.loads(audit['user_prompt'])['reading_contract']
+    assert s==reader.inspect(case,wire)
+
+
+@pytest.mark.parametrize('proposition',[
+    'Equal peer status alone suffices for equal individual outcomes.',
+    'Equal own treatment and peer status suffice for equal outcome means.',
+    'The exact number of treated partners suffices for equal individual outcomes.',
+])
+def test_different_proposition_refusal_does_not_set_named_sufficiency(proposition):
+    case,wire=fixture('observed')
+    text='We do not impose this simplification: '+proposition
+    case['sources'].append(dict(source_id='separate_scope',kind='OTHER',text=text))
+    refs=reader.refs(case);wire['reference_context']=refs['context']
+    alias=next(k for k,v in refs['aliases'].items() if v['doc_id']=='separate_scope')
+    wire['assumptions']['potential_outcome_exposure_sufficiency'].update(value=None,source_ids=[],covered_nodes=[])
+    wire['not_adopted_declarations']=[dict(text=text,source_ids=[alias])]
+    s=reader.inspect(case,wire);before=deepcopy(s);inventory=mocked_inventory(case,wire)
+    inventory['statements'].append(dict(kind='OTHER',conditioning='NONE',conditioning_definition=proposition,
+        status='NOT_ADOPTED',question=None,explanation='Different proposition retained without strengthening or weakening it.',
+        scope_nodes='ALL_STUDY_NODES',evidence=[dict(source_id='separate_scope',quote=text)]))
+    _,findings=semantics.check(case,s,inventory)
+    assert all(f['verdict']=='MATCH' for f in findings)
+    assert s==before
+    for wrong_value in (False,True):
+        changed=deepcopy(s);changed['facts']['assumptions']['potential_outcome_exposure_sufficiency']['value']=wrong_value
+        forged=deepcopy(inventory);forged['binding']=semantics.binding(case,changed)
+        _,failures=semantics.check(case,changed,forged)
+        assert next(f for f in failures if f['field']=='facts.assumptions.potential_outcome_exposure_sufficiency')['verdict']=='READING_ERROR'
+    # This method does not need the unmatched assumption. Its actual necessary
+    # conditions still go through the ordinary source and scientific gates.
+    report=prepared(case,wire);report['joint_entry']['condition_evidence']=inventory
+    out=entry.plan(case,report)
+    assert out['joint_entry']['state']=='REVIEW_REQUIRED' and not out['clarification_questions']
+    assert not out['backend_called']
+
+
+def test_unmatched_refusal_cannot_satisfy_a_method_that_needs_sufficiency():
+    case,wire=fixture('nodewise')
+    text='This study does not equate individual outcomes using peer status alone.'
+    case['sources'].append(dict(source_id='peer_only',kind='OTHER',text=text))
+    refs=reader.refs(case);wire['reference_context']=refs['context']
+    alias=next(k for k,v in refs['aliases'].items() if v['doc_id']=='peer_only')
+    wire['assumptions']['potential_outcome_exposure_sufficiency'].update(value=None,source_ids=[],covered_nodes=[])
+    wire['not_adopted_declarations']=[dict(text=text,source_ids=[alias])]
+    out=prepared(case,wire)
+    assert out['joint_entry']['state']=='NEEDS_INPUT'
+    assert out['clarification_questions'] and not out['backend_called']
+
+
 def test_other_exposure_refusal_is_not_current_exposure_adoption():
     case,wire=fixture('observed')
     text='本题同伴状态是至少一人采用；本次不采用按精确采用人数决定潜在结果的假设。'

@@ -6,6 +6,7 @@ from cfm_id_llm import joint_reading as reader
 from cfm_id_llm.compact_study import digest
 from cfm_id import joint_natural_entry as entry
 from cfm_id.network_joint_projection import project,replay_projection
+from demo.tests.joint_fixtures import aligned_scope
 
 
 def test_long_invalid_quote_keeps_actionable_feedback_and_stays_rejected():
@@ -66,6 +67,7 @@ def fixture(family='NETWORK_JOINT_MEANS'):
 def prepared(case,s):
     s=reader.inspect(case,s)
     a=dict(binding=reader.binding(case,s),scientific_approval=False,findings=[dict(field=k,verdict='MATCH',evidence=v.get('evidence',[]),reason='test audit fixture',question=None) for k,v in reader.fields(s).items()])
+    a.update(aligned_scope(s))
     reader.check_audit(case,s,a)
     report=dict(version='direct-verification/25',draft={'status':'PARTIAL'},draft_sha256=digest({'status':'PARTIAL'}),checks=[])
     return entry.plan(case,entry.base(report,case,s,a))
@@ -207,12 +209,45 @@ def test_audit_format_retry_keeps_original_reading_and_exact_scope():
     assert r['joint_entry']['audit_repairs'][0]['raw']['findings'][0]['field']=='wrong_key'
 
 
+@pytest.mark.parametrize('second_error', [None, 'DUPLICATE_JSON_KEY', 'TRANSPORT_ERROR'])
+def test_rejected_duplicate_keys_only_retry_the_independent_audit_once(second_error):
+    from cfm_id_llm.providers.base import ProviderError
+    case,s=fixture('DAG_JOINT')
+    s=reader.inspect(case,s)
+    valid=prepared(case,s)['joint_entry']['audit']
+    calls=[]
+    def call(request,stage):
+        calls.append(stage)
+        if stage=='joint_source_read':
+            return s
+        body=json.loads(request['user_prompt'])
+        assert body['input_binding']==reader.binding(case,s)
+        if stage=='joint_source_audit':
+            raise ProviderError('rejected',code='DUPLICATE_JSON_KEY')
+        assert stage=='joint_audit_format_retry'
+        assert 'DUPLICATE_JSON_KEY' in body['format_feedback_not_evidence']
+        if second_error:
+            raise ProviderError('rejected',code=second_error)
+        return valid
+    report=dict(version='direct-verification/25',draft={},draft_sha256=digest({}),checks=[])
+    if second_error:
+        with pytest.raises(ProviderError) as caught:
+            entry.prepare(case,report,call)
+        assert caught.value.code==second_error
+    else:
+        result=entry.prepare(case,report,call)
+        assert result['joint_entry']['audit_repairs'][0]['raw'] is None
+        assert result['joint_entry']['state']=='REVIEW_REQUIRED'
+        assert not result['backend_called']
+    assert calls==['joint_source_read','joint_source_audit','joint_audit_format_retry']
+
+
 def test_new_candidate_gets_one_audit_repair_without_losing_prior_objection():
     case,correct=fixture('DAG_JOINT');wrong=deepcopy(correct)
     wrong['dag_target']['value']['period']='另一个被误读的时期'
     candidates=[reader.inspect(case,x) for x in (wrong,correct)]
     def audit(s):
-        return dict(binding=reader.binding(case,s),scientific_approval=False,findings=[
+        return dict(binding=reader.binding(case,s),scientific_approval=False,**aligned_scope(s),findings=[
             dict(field=k,verdict='MATCH',evidence=v.get('evidence',[]),reason='来源核对测试',question=None)
             for k,v in reader.fields(s).items()])
     calls=[]
@@ -241,7 +276,7 @@ def test_new_candidate_gets_one_audit_repair_without_losing_prior_objection():
     assert any(x['verdict']=='READING_ERROR' for x in r['joint_entry']['attempts'][0]['audit']['findings'])
 
 
-def test_repeated_audit_contradictions_stop_after_six_calls_without_execution():
+def test_repeated_audit_format_contradictions_stop_without_rewriting_the_source():
     case,s=fixture('DAG_JOINT');s=reader.inspect(case,s);calls=[]
     def call(request,stage):
         calls.append(stage)
@@ -251,7 +286,11 @@ def test_repeated_audit_contradictions_stop_after_six_calls_without_execution():
             for k,v in reader.fields(s).items()])
     report=dict(version='direct-verification/25',draft={},draft_sha256=digest({}),checks=[])
     r=entry.prepare(case,report,call)
-    assert len(calls)==6 and len(r['joint_entry']['audit_repairs'])==2
+    assert calls==['joint_source_read','joint_source_audit','joint_audit_format_retry']
+    repairs=r['joint_entry']['audit_repairs']
+    assert len(repairs)==1 and repairs[0]['reading_binding']==reader.binding(case,s)
+    assert repairs[0]['rejected_retry']['findings'][0]['question']=='错误追问？'
+    assert 'JOINT_AUDIT_QUESTION' in repairs[0]['retry_error']
     assert r['joint_entry']['state']=='READING_RECHECK_REQUIRED'
     assert not r['backend_called'] and not r['clarification_questions']
     assert r['joint_entry']['failure_details'][0]['kind']=='MODEL_OUTPUT_CONTRACT'

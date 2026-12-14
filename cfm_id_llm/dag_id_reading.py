@@ -86,6 +86,10 @@ unresolved只记录材料本身的事实缺项、矛盾或不明确表述。数�
 不得填写任何审核记录、ACCEPTED、证书或数学答案。'''
 
 
+from .source_interpretation import DAG_INTERVENTION_SEMANTICS
+SYSTEM += '\n' + DAG_INTERVENTION_SEMANTICS
+
+
 def _source_bound_schema(catalog):
     schema = DagIdReading.model_json_schema()
     schema['$defs']['SourceId'] = dict(

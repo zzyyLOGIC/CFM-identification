@@ -97,6 +97,10 @@ adjustment是用户明确要求的控制变量，不能把你认为应控制的�
 不得填写任何审核记录、ACCEPTED、证书或数学答案。'''
 
 
+from .source_interpretation import DAG_INTERVENTION_SEMANTICS
+SYSTEM += '\n' + DAG_INTERVENTION_SEMANTICS
+
+
 def public_bundle(bundle):
     if type(bundle) is not dict or set(bundle)!={'case_id','documents','question'}:
         raise ReadingError('PUBLIC_DAG_BUNDLE_FIELDS_REQUIRED')

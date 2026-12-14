@@ -3,16 +3,23 @@ from copy import deepcopy
 from cfm_id_llm.compact_study import digest
 from cfm_id_llm import dag_id_reading as old_reader,joint_reading as reader
 from . import dag_id_route as native,joint_natural_entry as workflow
+from . import dag_source_checks as graph_checks
 
 OPERATION='DAG_SINGLE_SOURCE'
 
-def problem_from_source(case,s,*,confirmed,pending_codes=(),decision_binding=None):
+def problem_from_source(case,s,*,confirmed,pending_codes=(),decision_binding=None,entry=None):
     if workflow.active_graph_restrictions(s):raise ValueError('DAG_EXTRA_LINEAR_CONSTRAINT')
     g=s['graph']['value'];t=s['dag_target']['value'];info=s['dag_information']['value']
     cs={c['code']:c for c in s['conditions']}
     def ids(claim):return list(dict.fromkeys(x['source_id'] for x in claim['evidence']))
     if confirmed and pending_codes and not decision_binding:raise ValueError('SINGLE_ID_DECISION_BINDING_REQUIRED')
     def claim(code):
+        if code==graph_checks.CODE and entry and entry.get('derived_conditions'):
+            proof=graph_checks.check(case,s,entry['audit'])
+            if (not proof or proof['status']!='POSITIVE' or [proof]!=entry['derived_conditions']
+                    or cs[code]['status']!='UNKNOWN'):
+                raise ValueError('DAG_TABLE_SOURCE_CHANGED')
+            return dict(value=True,source_ids=ids(s['dag_information']))
         # A new adoption comes from the actual bound user decision, never from
         # a made-up quotation in materials that originally left it unknown.
         refs=([f'review/{decision_binding}/{code}'] if confirmed and code in pending_codes else ids(cs[code]))
@@ -46,11 +53,12 @@ def plan_validated(case,r,*,pending=None):
     # A source declaration is not a human confirmation; graph_status is set
     # only at complete(), after the bound scientific sheet is accepted.
     pending=pending or {}
-    p=problem_from_source(case,s,confirmed=False,pending_codes=pending);e['problem']=p
+    p=problem_from_source(case,s,confirmed=False,pending_codes=pending,entry=e);e['problem']=p
     cs={c['code']:c for c in s['conditions']}
-    required=(*workflow.DAG_REQUIRED,'no_between_unit_interference')
+    required=workflow.required_source_conditions(s)
     items=[dict(code='target',label='本次干预与结果',quote=t['context']+'；设定 '+t['treatments'][0]+'；结果 '+t['outcome'][0])]
-    items += [dict(code=k,label=workflow.LABELS[k],quote=cs[k]['statement']) for k in required]
+    items += [dict(code=k,label=workflow.LABELS[k],quote=graph_checks.review_item(
+        case,e,k,cs[k]['statement'])) for k in required]
     items=workflow.condition_decisions.replace_items(items,pending)
     sheet=dict(kind='joint_natural',items=items,case_sha256=digest(case),reading_binding=reader.binding(case,s),draft_sha256=r['draft_sha256'])
     if workflow.condition_decisions.enabled(e):sheet['decision_format']=workflow.condition_decisions.VERSION
@@ -66,7 +74,7 @@ def complete(case,report,review):
     if r.get('condition_review')!=report.get('condition_review') or current.get('problem')!=e.get('problem'):raise ValueError('SINGLE_ID_REVIEW_CHANGED')
     if workflow.record_review_decisions(r,review):return r
     pending=[item['code'] for item in r['condition_review']['items'] if item.get('requires_choice')]
-    p=problem_from_source(case,s,confirmed=True,pending_codes=pending,decision_binding=review['binding'])
+    p=problem_from_source(case,s,confirmed=True,pending_codes=pending,decision_binding=review['binding'],entry=current)
     nr=native.submit(p,dict(version=p['version'],problem_sha256=native.digest(p),authority=review['authority'],
         reviewer='homepage researcher',evidence='source audit plus explicit current scientific confirmation '+review['binding'],
         decisions={k:'ACCEPTED' for k in native.DECISIONS}))

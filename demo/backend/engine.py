@@ -101,6 +101,14 @@ class Run:
     automatic_direct_transport_retries: int = 0
     user_question: dict | None = None
     clarification_handoff: dict | None = None
+    network_flow: str = 'draft_first'
+    direct_resume_binding: str | None = None
+    direct_resume_draft: dict | None = None
+    reading_checkpoint_active: bool = False
+    model_response_cache: dict = field(default_factory=dict)
+    replaying_calls: bool = False
+    failure_phase: str | None = None
+    prior_results: list = field(default_factory=list)
     lock: object = field(default_factory=threading.RLock)
 
     @property
@@ -109,6 +117,10 @@ class Run:
 
 
 class Engine:
+    # Standalone integrations keep their existing scheduling policy. The web
+    # launcher opts into independent reading for eligible network studies.
+    network_flow = 'draft_first'
+
     def __init__(self, storage, *, max_api_calls=DEFAULT_MAX_API_CALLS, provider_factory=make_provider, longcat_fact_max_tokens=DEFAULT_LONGCAT_FACT_MAX_TOKENS, estimate_inbox=None):
         if type(longcat_fact_max_tokens) is not int or not 1<=longcat_fact_max_tokens<=262144:raise ValueError('Invalid output token limit')
         self.longcat_fact_max_tokens=longcat_fact_max_tokens
@@ -119,6 +131,13 @@ class Engine:
         self.runs = {}; self.credentials = {}; self.calls = 0; self.max_api_calls = max_api_calls
         self.provider_factory = provider_factory; self.lock = threading.RLock()
         self.examples = json.loads((PUBLIC/'examples.json').read_text('utf8'))
+        # Keep archive text for historical replays, but never offer a second
+        # editable copy of a relationship table in a new submission.
+        for example in self.examples:
+            replaced = example.get('network_files', {}).get('replaces_source_ids', ())
+            if replaced:
+                example['case']['sources'] = [s for s in example['case']['sources']
+                                              if s['source_id'] not in replaced]
         self.web_capabilities = capabilities.inventory()
 
     def credential(self, owner, provider, key, *, settings=None, reuse_key=False):
@@ -197,7 +216,7 @@ class Engine:
             from . import recovery
             from .study_math import offered
             from cfm_id.entry_diagnostics import summarize as entry_diagnostics
-            return deepcopy(dict(id=run.id,stage=run.stage,busy=run.busy,error=run.error,
+            view = deepcopy(dict(id=run.id,stage=run.stage,busy=run.busy,error=run.error,
                 created=run.created,events=run.events,queries=run.queries,query_id=run.query_id,
                 case=run.case,attachment_report=run.attachment_report,reading_mode=run.reading_mode,
                 compact_plan=run.plan if run.reading_mode=='compact' and not run.result else None,
@@ -211,9 +230,53 @@ class Engine:
                 automatic_review=run.automatic_review,user_question=run.user_question,
                 automatic_audit_repairs=run.automatic_audit_repairs,
                 automatic_a0_format_repairs=run.automatic_a0_format_repairs,
-                can_retry_reading=bool(run.automatic_review and run.error and run.review_kind in ('query','source','changes')),
+                can_retry_reading=self._can_retry_reading(run),
+                failure_phase=run.failure_phase, prior_results=run.prior_results,
                 can_estimate=False,
                 downloads=list(run.artifacts)))
+            from cfm_id.run_feedback import summarize as feedback
+            view['feedback'] = feedback(view, actions=self._feedback_actions(run, view))
+            return view
+
+    @staticmethod
+    def _resume_binding(run):
+        from hashlib import sha256
+        value=dict(case=run.case, mode=run.reading_mode, settings=run.model_settings,
+                   network=run.network.manifest() if run.network else None)
+        if getattr(run,'network_flow','draft_first')!='draft_first':
+            value['network_flow']=run.network_flow
+        return sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()
+
+    def _can_retry_reading(self, run):
+        if run.busy or not run.automatic_review or not run.error:return False
+        if run.pending_fact_recheck is not None and run.review_kind in ('query','source','changes'):return True
+        from cfm_id.run_feedback import error_kind
+        return bool(run.reading_checkpoint_active and error_kind(run.error) in
+                    ('timeout','truncated','auth','quota','budget','rate','service','reading','connection_lost')
+                    and run.case and run.direct_resume_binding == self._resume_binding(run)
+                    and run.failure_phase and run.failure_phase not in ('a0','facts')
+                    and (run.error or {}).get('code') not in ('JOINT_REPLAY_REQUIRED','JOINT_RESULT_REPLAY_REQUIRED'))
+
+    def _feedback_actions(self, run, view):
+        if run.busy:return []
+        actions=[]
+        if self._can_retry_reading(run):
+            actions.append(dict(id='retry_reading',kind='server',model_request=True,
+                requires_ack=(run.error or {}).get('code') in ('TIMEOUT','TRANSPORT_ERROR')))
+        elif view.get('recheck_preview',{}).get('available'):
+            actions.append(dict(id='recheck',kind='server',model_request=True,
+                payload={'binding_sha256':view['recheck_preview']['binding_sha256']}))
+        if run.user_question:actions.append(dict(id='clarify',kind='focus',selector='#clarification'))
+        if run.stage=='REVIEW_REQUIRED' and ((run.result or {}).get('condition_review') or run.review_kind in ('science','information','data')):
+            actions.append(dict(id='conditions',kind='focus',selector='#network-conditions, #review'))
+        receipt=(run.result or {}).get('estimate_registration') or {}
+        if run.reading_mode=='classic' and receipt.get('state')=='DELIVERY_FAILED':
+            actions.append(dict(id='retry_estimate_registration',kind='server',model_request=False))
+        if run.error:
+            from cfm_id.run_feedback import error_kind
+            if error_kind(run.error) in ('auth','rate','quota','budget'):actions.insert(0,dict(id='connection',kind='focus',selector='#api-settings'))
+        if not actions:actions.append(dict(id='records',kind='focus',selector='#downloads'))
+        return actions
 
     def launch(self, run, function, *args):
         with run.lock:
@@ -246,12 +309,16 @@ class Engine:
                 if isinstance(exc,ValueError) and str(exc) in ('JOINT_REPLAY_REQUIRED','JOINT_RESULT_REPLAY_REQUIRED'):
                     message='原材料、研究目标与核验结果未能对应，旧结果和回执已撤回。原输入与检查记录已保留，不需要为此补写研究条件。'
                 run.error=self._clean(dict(code=code,message=message))
+                if type(getattr(exc,'diagnostics',{}).get('http_status')) is int:
+                    run.error['http_status']=exc.diagnostics['http_status']
                 if code=='HTTP_ERROR' and type(http_status) is int and 400<=http_status<=599:
                     run.error['http_status']=http_status
                 self.event(run,'STOPPED','本阶段停止，未生成新的识别结论。')
                 self.save(run,'error',run.error)
             finally:
-                with run.lock:run.busy=False
+                with run.lock:
+                    run.busy=False
+                    run.replaying_calls=False
         threading.Thread(target=work,daemon=True).start()
 
     def start(self, owner, payload):
@@ -319,7 +386,8 @@ class Engine:
                     sheet=item.get('sheet'),header_row=item.get('header_row',1)))
             elif role=='document':requests.append(AttachmentRequestV07(path=str(path),label=name))
             else:raise ValueError('IDENTIFICATION_DOCUMENT_UPLOAD_ONLY')
-        report=create_intake(case_id=run.id,business_question=payload['question'].strip(),attachments=requests)
+        report=create_intake(case_id=run.id,business_question=payload['question'].strip(),attachments=requests,
+                             response_language=payload.get('response_language','zh'))
         case=report.case.model_dump(mode='json');run.attachment_report=report.model_dump(mode='json',exclude={'case'})
         if shared_tables is not None:
             for req, source, attachment in zip(requests, case['sources'], run.attachment_report['attachments']):
@@ -376,11 +444,15 @@ class Engine:
         elif payload.get('table_mapping') is not None:raise ValueError('有列映射但没有表格数据，请重新选择文件。')
         if run.network:
             if any(x['source_id']=='uploaded_network' for x in case['sources']):raise ValueError('NETWORK_SOURCE_ID_COLLISION')
-            case['sources'].append(run.network.source());self.save(run,'network_file_manifest',run.network.manifest())
+            case['sources'].extend(run.network.sources())
+            self.save(run,'network_file_manifest',run.network.manifest())
             run.attachment_report['network']=dict(reference=run.network.token,nodes=len(run.network.nodes),
                 edges=len(run.network.edges),completeness=run.network.completeness)
         if shared_tables is not None:
             append_sources(case, shared_tables)
+        if 'common_assumptions' in payload:
+            from .study_choices import append_choices
+            append_choices(case,payload['common_assumptions'])
         from cfm_id_llm.upload_receipt import receipt
         run.attachment_report['receipt']=receipt(run.attachment_report)
         run.case=case;self.save(run,'case',case)
@@ -401,21 +473,56 @@ class Engine:
         else:
             self._read_case(run)
 
+    def _network_flow_for(self, run):
+        from cfm_id_llm.network_files import NetworkTable
+        # DirectedNetworkTable is a subclass with a separate reader. Match the
+        # eligibility in project.direct_then_verify, including its exact type.
+        if run.reading_mode == 'direct_verify' and type(run.network) is NetworkTable:
+            return self.network_flow
+        return 'draft_first'
+
     def _direct_verify(self,run,previous_draft=None):
+        run.reading_checkpoint_active=True
+        if not run.replaying_calls:
+            run.network_flow=self._network_flow_for(run)
+            run.direct_resume_binding=self._resume_binding(run)
+            run.direct_resume_draft=deepcopy(previous_draft)
+            run.model_response_cache={}
         if run.reading_mode == 'network_local_review' or previous_draft is not None:
             from cfm_id.direct_verification import verify
             self.event(run,'READING','正在本机核验原材料与总体查询')
             report=verify(run.case,previous_draft or {},network=run.network,network_focus=True)
         else:
-            self.event(run,'READING','模型正在按原题起草完整识别答案')
+            self.event(run,'READING','正在核对补充的编码和原始材料' if (run.clarification_handoff or {}).get('coding_seed')
+                       else '正在核对补充的分配方式和记录范围' if (run.clarification_handoff or {}).get('local_update_seed')
+                       else '正在读取研究材料并生成独立回答' if run.network_flow=='source_parallel'
+                       else '模型正在按原题起草完整识别答案')
             from cfm_id_llm.providers.base import ProviderError
             focused=run.reading_mode=='network_direct_verify'
+            failures={}
+            def invoke(request, stage):
+                try:
+                    return self._call_direct(run, request, stage)
+                except (ValueError, RuntimeError) as exc:
+                    failures[id(exc)]=stage
+                    # Source readers recover validation errors. Exhausted calls
+                    # must reach the resumable transport boundary instead.
+                    if isinstance(exc, ProviderError) or str(exc) not in (
+                            'LOCAL_API_CALL_LIMIT', 'LOCAL_AUTHORIZED_REQUEST_LIMIT',
+                            'AUTHORIZED_REQUEST_BUDGET_EXHAUSTED'):
+                        raise
+                    raise ProviderError('Local model request allowance exhausted', code=str(exc)) from exc
             try:
-                report=project.direct_then_verify(run.case,lambda request,stage:self._call_direct(run,request,stage),
+                options={} if run.network_flow=='draft_first' else dict(network_flow=run.network_flow)
+                report=project.direct_then_verify(run.case,invoke,
                                                   network=run.network,network_focus=focused,
                                                   population_ate=run.reading_mode=='direct_verify',
-                                                  clarification_handoff=run.clarification_handoff)
+                                                  clarification_handoff=run.clarification_handoff,**options)
             except ProviderError as exc:
+                if run.network_flow!='draft_first' and run.network is not None and not focused:
+                    # A failed branch cannot be replaced by the other branch's verdict.
+                    run.failure_phase=failures.get(id(exc),run.failure_phase)
+                    raise
                 if exc.code!='MALFORMED_RESPONSE' or run.network is None:
                     raise
                 from cfm_id.direct_verification import verify
@@ -424,6 +531,7 @@ class Engine:
                 if (report.get('proof') or {}).get('binding_source') not in ('uploaded-materials/1',natural_materials):
                     raise
                 self.save(run,'unparsed_model_answer',dict(code=exc.code,local_result_from='uploaded_materials'))
+        run.reading_checkpoint_active=False
         self._finish_direct_verification(run,report)
 
     def _finish_direct_verification(self,run,report):
@@ -643,7 +751,17 @@ class Engine:
         self.event(run,'SELECT_QUERY','已读取研究问题，请选择本次分析的问题。')
         if len(run.queries)==1:self._select(run,run.queries[0]['query_id'])
 
+    def _request_cache_key(self,run,request,stage):
+        from hashlib import sha256
+        return sha256(json.dumps(dict(binding=self._resume_binding(run),request=request,stage=stage),
+                        sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()
+
     def call(self,run,request,stage):
+        run.failure_phase=stage
+        cache_key=self._request_cache_key(run,request,stage)
+        if run.replaying_calls and cache_key in run.model_response_cache:
+            self.event(run,'READING_RECHECK','已复用本次材料下完成的读取或复核答复，继续未完成步骤')
+            return deepcopy(run.model_response_cache[cache_key])
         with self.lock:
             cred=self.credentials.get(run.owner)
             if cred is None or time.time()-cred[2]>8*3600:raise ValueError('API_KEY_REQUIRED')
@@ -664,7 +782,9 @@ class Engine:
         client=self.provider_factory(**options,api_key=key,timeout=300,max_tokens=limit,observer=observe)
         try:
             value=generate(client,request,fact=stage=='facts' or stage.startswith('facts_field_patch'))
-            value=self._clean(value,(key,));self.save(run,stage+'_candidate',value);return value
+            value=self._clean(value,(key,));self.save(run,stage+'_candidate',value)
+            run.model_response_cache[cache_key]=deepcopy(value)
+            return value
         finally:
             self.save(run,stage+'_transport',dict(provider=alias,model=options['model'],base_url=options['base_url'],
                 diagnostics=client.last_diagnostics,automatic_retries=0))
@@ -679,16 +799,26 @@ class Engine:
         or scientific approval gate.
         """
         from cfm_id_llm.providers.base import ProviderError
+        from cfm_id_llm.source_packet import compact_request
+        request=compact_request(request,stage)
         try:return self.call(run,request,stage)
         except ProviderError as exc:
             empty_transport=(exc.code=='TRANSPORT_ERROR' and exc.diagnostics.get('response_bytes')==0)
             transient_http=(exc.code=='HTTP_ERROR' and exc.diagnostics.get('http_status') in (408,502,503,504))
-            if (exc.code=='TIMEOUT' or empty_transport or transient_http) and run.automatic_direct_transport_retries < 1:
-                run.automatic_direct_transport_retries += 1
+            with self.lock:
+                retry_transport=(exc.code=='TIMEOUT' or empty_transport or transient_http) and run.automatic_direct_transport_retries < 1
+                if retry_transport:
+                    run.automatic_direct_transport_retries += 1
+            if retry_transport:
                 self.save(run,stage+'_transport_recovery',dict(reason=exc.code,attempts=1,
                     same_request=True,possible_duplicate_provider_charge=True,scientific_approval=False))
                 self.event(run,'READING','本次请求未收到完整答复，后台只重试当前请求一次，保留前面已完成的步骤。')
-                return self.call(run,request,stage+'_timeout_retry')
+                value=self.call(run,request,stage+'_timeout_retry')
+                # A completed transport retry answers this same logical request.
+                # Keep its separate trace, but resume at a later failed phase
+                # without making the original phase call the provider again.
+                run.model_response_cache[self._request_cache_key(run,request,stage)]=deepcopy(value)
+                return value
             if exc.code!='INCOMPLETE_COMPLETION' or exc.diagnostics.get('finish_reason')!='length':raise
             scope=stage
             for phase in ('joint_source_read','joint_source_audit','joint_gap_review','joint_condition_semantics','network_source_route'):
@@ -702,7 +832,11 @@ class Engine:
             retry=deepcopy(request)
             retry['system_prompt']+='\n上次回复因长度上限中断，整份未采用。请根据同一份原文和输出合同重新返回完整JSON。说明简短，但字段、审核项、引文、未知项和额外条件必须完整保留；不要续写半份JSON，也不要为了缩短输出改题或删条件。'
             self.event(run,'READING','模型回复未写完整，后台重新请求一次完整答复；无需重新提交或补条件。')
-            return self.call(run,retry,stage+'_length_retry')
+            value=self.call(run,retry,stage+'_length_retry')
+            # The retry only asks for a complete response under the same source
+            # and contract. Downstream validation/audit still runs on replay.
+            run.model_response_cache[self._request_cache_key(run,request,stage)]=deepcopy(value)
+            return value
 
     def _call_audit(self,run,request,stage):
         """Recover one truncated review per phase; never accept partial JSON.
@@ -745,6 +879,13 @@ class Engine:
 
     def action(self,owner,run_id,action,payload):
         run=self.get(owner,run_id)
+        if payload.get('feedback_binding') is not None:
+            from cfm_id.run_feedback import binding
+            with run.lock:
+                view=self.view(owner,run_id)
+                if run.busy or payload['feedback_binding']!=binding(view):raise ValueError('STALE_RUN_ACTION')
+                if action not in {a['id'] for a in view['feedback']['actions'] if a['kind']=='server'}:
+                    raise ValueError('NO_CURRENT_RECOVERY_ACTION')
         if action=='select':self.launch(run,self._select,payload['query_id'])
         elif action=='review':self.launch(run,self._review,payload)
         elif action=='estimate':raise ValueError('ESTIMATION_NOT_IN_IDENTIFICATION_DEMO')
@@ -811,7 +952,7 @@ class Engine:
             if not isinstance(text,str) or not (1 if short_reply else 3)<=len(text.strip())<=8000:raise ValueError('CLARIFICATION_TEXT_REQUIRED')
             self.launch(run,self._clarify,text.strip())
         elif action=='retry_reading':
-            if not run.automatic_review or not run.error or run.review_kind not in ('query','source','changes'):
+            if not self._can_retry_reading(run):
                 raise ValueError('NO_RETRYABLE_READING')
             self.launch(run,self._retry_reading)
         elif action=='recheck':
@@ -879,6 +1020,11 @@ class Engine:
         if run.pending_fact_recheck is not None:
             pending=deepcopy(run.pending_fact_recheck)
             self._recheck(run,pending['entry'],pending['feedback'])
+        elif run.direct_resume_binding==self._resume_binding(run):
+            run.replaying_calls=True
+            self._direct_verify(run,deepcopy(run.direct_resume_draft))
+        else:
+            raise ValueError('NO_RETRYABLE_READING')
 
     def _clarify(self,run,text):
         self._revoke_network_delivery(run)
@@ -887,6 +1033,9 @@ class Engine:
         number=1+sum(k.startswith('input_revision_') for k in run.artifacts)
         self.save(run,f'input_revision_{number}',dict(case=run.case,intake=plain(run.intake),
             submission=run.submission,reviews=run.reviews,plan=run.plan,result=run.result))
+        if previous.get('independent_replay'):
+            run.prior_results.append(dict(artifact=f'input_revision_{number}',current=False))
+        run.direct_resume_binding=None;run.model_response_cache={};run.replaying_calls=False;run.reading_checkpoint_active=False
         run.case=deepcopy(run.case)
         from cfm_id.network_material_questions import DEGREE
         from cfm_id.sequential_policy_value import METHOD as policy_value
@@ -894,9 +1043,13 @@ class Engine:
         label=('对以下追问的补充：'+'；'.join(prompts)) if prompts else '用户补充说明'
         if (previous.get('proof') or {}).get('method') in (policy_value,DEGREE) and len(prompts)==1:
             label=prompts[0]
-        run.case['sources'].append(dict(source_id=f'user_reply_{uuid4().hex[:8]}',kind='OTHER',label=label,text=text))
-        from cfm_id_llm.network_source_route import continuation
-        run.clarification_handoff=continuation(run.case,previous_case,previous)
+        from cfm_id_llm.network_source_route import clarification_label
+        from cfm_id_llm.source_revision import continuation
+        run.case['sources'].append(dict(source_id=f'user_reply_{uuid4().hex[:8]}', kind='OTHER',
+                                        label=clarification_label(label), text=text))
+        # Ask the source adapters whether this is strictly an append-only
+        # gap fill. They revalidate the prior binding and audit the full result.
+        run.clarification_handoff=continuation(run.case,previous_case,previous,guarded_updates=True)
         if run.clarification_handoff:self.save(run,'clarification_target_handoff',run.clarification_handoff)
         self.save(run,'case',run.case)
         run.intake=None;run.entry=None;run.submission=None;run.query_review=None;run.query_id=None

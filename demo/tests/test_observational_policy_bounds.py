@@ -399,8 +399,8 @@ def test_homepage_count_policy_delivers_station_queries_to_estimate():
         policy_information='FULL_ASSIGNMENT_INFORMATION').items()}
     scope.update(binding=route.binding(case),scientific_approval=False)
     audit=prepared(case,s)['joint_entry']['audit']
-    from demo.tests.joint_fixtures import complete_network_audit
-    audit.update(complete_network_audit(evidence, evidence[0]['quote']))
+    from demo.tests.joint_fixtures import complete_network_audit, premise_fields
+    audit.update(complete_network_audit(evidence, evidence[0]['quote']), **premise_fields(s))
     audit.update(information_scope_version=information_scope_audit.VERSION,information_scopes=[
         dict(field='information',nature='POPULATION',statistic='MEANS',results='SEPARATE_OUTCOMES',
              treatments='FULL_ASSIGNMENT',outcome_nodes=['A','B'],evidence=evidence)])

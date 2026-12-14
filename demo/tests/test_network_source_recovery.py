@@ -17,10 +17,22 @@ def exercise(case, initial, repaired=None, cause='READING_OMISSION'):
         calls.append(stage)
         body=json.loads(request['user_prompt'])
         if stage.startswith('joint_source_read'):
+            if 'updates' in body['output_schema']['properties']:
+                assert stage.endswith('retry1')
+                spec = body['output_schema']['properties']
+                assert spec['updates']['required'] == ['remaining']
+                source = initial if repaired is None else repaired
+                return dict(binding=spec['binding']['const'], updates={'remaining': deepcopy(source['remaining'])})
             return deepcopy(repaired if stage.endswith('retry1') and repaired is not None else initial)
         if stage.startswith('joint_source_audit'):
             from demo.tests.test_design_scope_audit import audit_fields
+            from cfm_id_llm.network_completeness_audit import VERSION
+            evidence = initial['network']['evidence']
+            assert '完整网络' in evidence[0]['quote']
             return dict(**audit_fields(initial),binding=body['input_binding'],scientific_approval=False,
+                network_completeness_version=VERSION,
+                network_completeness=dict(basis='COMPLETE_DECLARED',evidence=evidence,
+                    coverage_statement=evidence[0]['quote']),
                 information_scope_version='network-information-scope-audit/1',
                 information_scopes=[dict(field='information',nature='POPULATION',statistic='MEANS',
                     results='SEPARATE_OUTCOMES',treatments='FULL_ASSIGNMENT',outcome_nodes=['A','B'],
@@ -130,7 +142,8 @@ def test_bounds_diagnostic_identifies_actual_missing_attribute(bad_kind):
     (True,'UNSUPPORTED','FIXED_POLICY_LEVEL',True),
     (True,'UNSUPPORTED','OTHER',False),
     (False,'UNSUPPORTED','FIXED_POLICY_LEVEL',False),
-    (True,'REVIEW_REQUIRED','FIXED_POLICY_LEVEL',False),
+    (True,'REVIEW_REQUIRED','FIXED_POLICY_LEVEL',True),
+    (True,'REVIEW_REQUIRED','OTHER',False),
 ])
 def test_symbolic_hint_cannot_trap_imported_network_or_bypass_extra_limits(
         monkeypatch,network,original_state,network_target,recover):
@@ -141,8 +154,11 @@ def test_symbolic_hint_cannot_trap_imported_network_or_bypass_extra_limits(
     stopped=dict(state=original_state,reason_code='ADDITIONAL_RESTRICTIONS_NOT_EXPRESSED'
         if original_state=='UNSUPPORTED' else None,problem={'additional_restrictions':['source declaration']})
     monkeypatch.setattr('cfm_id.direct_verification.verify',lambda *a,**k:dict(draft=deepcopy(draft)))
-    monkeypatch.setattr(symbolic_mean_entry,'prepare',lambda c,r,call:dict(r,joint_entry=deepcopy(stopped)))
-    seen=[]
+    seen=[]; symbolic_calls=[]
+    def symbolic(c,r,call):
+        symbolic_calls.append(c)
+        return dict(r,joint_entry=deepcopy(stopped))
+    monkeypatch.setattr(symbolic_mean_entry,'prepare',symbolic)
     def fresh(c,r,call):
         assert c==case and r['draft']==draft and 'joint_entry' not in r
         seen.append('fresh_source_read_and_audit')
@@ -159,7 +175,13 @@ def test_symbolic_hint_cannot_trap_imported_network_or_bypass_extra_limits(
     assert out['draft']==draft and bool(seen)==recover
     assert not out.get('scientific_approval') and not out.get('estimation_handoff_allowed')
     if recover:
+        # An imported network is checked before the draft's abstract-mean hint.
+        # The selected reader still has to reject the unsupported restriction.
+        assert symbolic_calls == [] and seen == ['fresh_source_read_and_audit']
         assert out['joint_entry']['reason_code']=='TRUE_EXTRA_LIMIT'
-        assert out['reader_selection']['previous_symbolic_entry']==stopped
+        assert out['reader_selection']['source_scope']['target']['value'] == network_target
+        assert 'previous_symbolic_entry' not in out['reader_selection']
         assert not out['backend_called']
-    else:assert out['joint_entry']==stopped
+    else:
+        assert symbolic_calls == [case]
+        assert out['joint_entry']==stopped

@@ -95,6 +95,61 @@ def test_sample_is_retained_as_sample_without_new_population_permission(tmp_path
     assert all(f['verdict']=='MATCH' for f in reader.check_audit_current(c,s,a)['findings'])
 
 
+@pytest.mark.parametrize('bad_claim', ['duplicate_unit', 'sample_as_cell'])
+def test_agreeing_labels_cannot_approve_inconsistent_coverage(tmp_path, bad_claim):
+    c, _, _, raw = fixture(tmp_path)
+    info = raw['information'][0]['value']
+    nodes = raw['network']['value']['nodes']
+    if bad_claim == 'duplicate_unit':
+        info['outcome_nodes'] = [*nodes, nodes[0]]
+    else:
+        info.update(operator='FINITE_SAMPLE', availability='FINITE_SAMPLE',
+                    arm_cells=[dict(node=nodes[0], own=1, exposure=0)])
+    s = reader.inspect(c, raw)
+    a = source_audit(c, s)
+    if bad_claim == 'sample_as_cell':
+        a['information_scopes'][0].update(nature='FINITE_SAMPLE', statistic='RECORDS',
+                                          results='UNSPECIFIED')
+    checked = reader.check_audit_current(c, s, a)
+    f = next(x for x in checked['findings'] if x['field']=='information.0')
+    assert f['verdict'] == 'READING_ERROR' and f['question'] is None
+    assert reader.check_audit(c, s, checked) == checked
+
+
+@pytest.mark.parametrize('operator,statistic,treatments', [
+    ('NODE_ARM_MEANS', 'MEANS', 'OWN_AND_EXPOSURE'),
+    ('NODE_SIGNATURE_MEANS', 'MEANS', 'OWN_AND_EXPOSURE'),
+    ('ASSIGNMENT_NODE_MEANS', 'MEANS', 'FULL_ASSIGNMENT'),
+    ('OBSERVATIONAL_ASSIGNMENT_NODE_CONDITIONAL_MEANS', 'MEANS', 'FULL_ASSIGNMENT'),
+])
+def test_scope_roles_are_checked_separately(operator, statistic, treatments):
+    from cfm_id_llm.information_semantics import source_differences
+    v = dict(operator=operator, availability='SYMBOLIC_POPULATION_OPERATOR',
+             outcome_nodes=['n-12', 'n-29'])
+    a = dict(nature='POPULATION', statistic=statistic, results='UNSPECIFIED',
+             treatments=treatments, outcome_nodes=['n-29', 'n-12'])
+    assert source_differences(v, a) == []
+    for change in (dict(nature='FINITE_SAMPLE'), dict(outcome_nodes=['n-12']),
+                   dict(statistic='DISTRIBUTION'), dict(treatments='UNKNOWN')):
+        assert source_differences(v, dict(a, **change))
+
+
+def test_network_roles_are_shared_once_without_changing_source_material(tmp_path):
+    from cfm_id_llm import network_source_route, joint_network_plan, direct_answer
+    from cfm_id_llm import information_semantics as semantics
+    c, _, _, raw = fixture(tmp_path)
+    s = reader.inspect(c, raw)
+    before = deepcopy(c)
+    answer = direct_answer.network_request(c, network_focus=True)
+    for req in (answer, network_source_route.request(c), reader.request(c),
+                reader.audit_request(c, s), joint_network_plan.request(c, answer)):
+        contract = json.loads(req['user_prompt']).get('reading_contract') or ''
+        assert (req['system_prompt'] + contract).count(semantics.SOURCE_ROLES) == 1
+    assert c == before
+    assert not semantics.roles_for({'sources': [dict(source_id='graph')]})
+    assert semantics.roles_for({'sources': [dict(source_id='uploaded_network')]})
+
+
 def test_new_audit_is_bound_to_scientific_review_and_report_replay(tmp_path):
     from cfm_id import joint_natural_entry as flow
     from demo.tests.test_local_bundle_entry import approved

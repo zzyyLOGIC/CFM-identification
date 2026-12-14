@@ -669,6 +669,30 @@
         "两组各四人的合成方案没有使用原论文的覆盖率和感染数据。"
       ],
       "execution_boundary": "真实 POINT 与重放只认证本示例声明的目标；没有借文献自动增加假设。"
+    },
+    "network_files": {
+      "replaces_source_ids": [
+        "network"
+      ],
+      "files": [
+        {
+          "role": "network_nodes",
+          "name": "objects.csv",
+          "path": "demo/materials/lit_vaccine/objects.csv",
+          "label": "对象名单"
+        },
+        {
+          "role": "network_edges",
+          "name": "relationships.csv",
+          "path": "demo/materials/lit_vaccine/relationships.csv",
+          "label": "关系表"
+        }
+      ],
+      "declaration": {
+        "kind": "UNDIRECTED",
+        "completeness": "COMPLETE",
+        "description": "关系在随机分配前登记并固定，为无向网络、无自身联系。文件列出全部联系。"
+      }
     }
   },
   {
@@ -1347,6 +1371,30 @@
         "12人、两组各抽2人及网络均为合成；没有采用暴露充分性，使用的是 §8 的设计依赖目标。"
       ],
       "execution_boundary": "已保存真实 POINT 和重放，认证的是改编方案的符号公式，不是论文手环效应的估计值。"
+    },
+    "network_files": {
+      "replaces_source_ids": [
+        "network"
+      ],
+      "files": [
+        {
+          "role": "network_nodes",
+          "name": "objects.csv",
+          "path": "demo/materials/lit_school/objects.csv",
+          "label": "对象名单"
+        },
+        {
+          "role": "network_edges",
+          "name": "relationships.csv",
+          "path": "demo/materials/lit_school/relationships.csv",
+          "label": "关系表"
+        }
+      ],
+      "declaration": {
+        "kind": "UNDIRECTED",
+        "completeness": "COMPLETE",
+        "description": "关系在随机分配前登记并固定，为无向网络、无自身联系。文件列出全部联系。"
+      }
     }
   },
   {
@@ -1366,7 +1414,7 @@
       "sources": [
         {
           "source_id": "study",
-          "text": "文献启发的合成演示，不是原论文数据。完整名单顺序是甲、乙、丙、丁；交流边为甲—乙、乙—丙、丙—丁，无其他边，无自环，关系在培训前固定且为无向。接受示范培训记1，未接受记0；结果为下一季采用新技术记1、未采用记0。评价全部四户，名单在试点前固定。",
+          "text": "文献启发的合成演示，不是原论文数据。名单顺序见对象表。接受示范培训记1，未接受记0；结果为下一季采用新技术记1、未采用记0。评价全部四户，名单在试点前固定。",
           "label": "研究对象与结果"
         },
         {
@@ -2420,6 +2468,27 @@
         "核对的是上述改编模型的识别公式；原论文没有给出这个四户混合政策的答案，也没有复现其扩散模型。"
       ],
       "execution_boundary": "真实 POINT 与重放已通过；仅证明自建政策均值在列明条件下可识别。"
+    },
+    "network_files": {
+      "files": [
+        {
+          "role": "network_nodes",
+          "name": "objects.csv",
+          "path": "demo/materials/example-chain/objects.csv",
+          "label": "对象名单"
+        },
+        {
+          "role": "network_edges",
+          "name": "relationships.csv",
+          "path": "demo/materials/example-chain/relationships.csv",
+          "label": "关系表"
+        }
+      ],
+      "declaration": {
+        "kind": "UNDIRECTED",
+        "completeness": "COMPLETE",
+        "description": "培训前确定的交流关系。双方互有交流，关系表列出全部联系。"
+      }
     }
   },
   {
@@ -2439,7 +2508,7 @@
       "sources": [
         {
           "source_id": "study",
-          "text": "这是受文献启发的合成教学模型，不是Add Health数据或论文结果。研究名单顺序为甲、乙、丙、丁，朋友关系是甲—乙、乙—丙、丙—丁，无其他边和自环，处理前固定的无向网络。参加本周学习活动记1，不参加记0；结果是本周测验成绩，连续数值。只评价甲，评价名单在活动前固定。固定背景W是活动前登记的普通教学周，不包括下述学习困难特征。",
+          "text": "这是受文献启发的合成教学模型，不是Add Health数据或论文结果。名单顺序见对象表。参加本周学习活动记1，不参加记0；结果是本周测验成绩，连续数值。只评价甲，评价名单在活动前固定。固定背景W是活动前登记的普通教学周，不包括下述学习困难特征。",
           "label": "研究对象与结果"
         },
         {
@@ -3197,7 +3266,28 @@
           }
         }
       }
-    ]
+    ],
+    "network_files": {
+      "files": [
+        {
+          "role": "network_nodes",
+          "name": "objects.csv",
+          "path": "demo/materials/example-chain/objects.csv",
+          "label": "对象名单"
+        },
+        {
+          "role": "network_edges",
+          "name": "relationships.csv",
+          "path": "demo/materials/example-chain/relationships.csv",
+          "label": "关系表"
+        }
+      ],
+      "declaration": {
+        "kind": "UNDIRECTED",
+        "completeness": "COMPLETE",
+        "description": "朋友关系在活动前确定，双方互为朋友。关系表列出全部联系。"
+      }
+    }
   },
   {
     "id": "partial_policy",
@@ -5694,6 +5784,30 @@
         "该区间两端可达依赖完整信息及无额外耦合限制；不能从有限样本或论文引用直接推出 sharp。"
       ],
       "execution_boundary": "原文未变的真实网页测试已得到此 sharp 区间且重放通过。"
+    },
+    "network_files": {
+      "replaces_source_ids": [
+        "network"
+      ],
+      "files": [
+        {
+          "role": "network_nodes",
+          "name": "objects.csv",
+          "path": "demo/materials/partial_policy/objects.csv",
+          "label": "对象名单"
+        },
+        {
+          "role": "network_edges",
+          "name": "relationships.csv",
+          "path": "demo/materials/partial_policy/relationships.csv",
+          "label": "关系表"
+        }
+      ],
+      "declaration": {
+        "kind": "UNDIRECTED",
+        "completeness": "COMPLETE",
+        "description": "合作网络为固定的处理前简单无向网络。文件列出全部联系，未列出的对象对没有联系。"
+      }
     }
   },
   {
@@ -6744,7 +6858,31 @@
           }
         }
       }
-    ]
+    ],
+    "network_files": {
+      "replaces_source_ids": [
+        "network"
+      ],
+      "files": [
+        {
+          "role": "network_nodes",
+          "name": "objects.csv",
+          "path": "demo/materials/partial_mean_order/objects.csv",
+          "label": "对象名单"
+        },
+        {
+          "role": "network_edges",
+          "name": "relationships.csv",
+          "path": "demo/materials/partial_mean_order/relationships.csv",
+          "label": "关系表"
+        }
+      ],
+      "declaration": {
+        "kind": "UNDIRECTED",
+        "completeness": "COMPLETE",
+        "description": "门店之间存在合作和信息交流，结果可能受相邻店安排影响。网络为处理前固定的简单无向网络。文件列出全部合作边，没有其他边；没有列出合作边的店是孤立点。"
+      }
+    }
   },
   {
     "id": "dag_backdoor",
@@ -8204,7 +8342,7 @@
         {
           "source_id": "att_01",
           "kind": "OTHER",
-          "text": "## study\n\n文献启发的合成演示，不是原论文数据。完整名单顺序是甲、乙、丙、丁；交流边为甲—乙、乙—丙、丙—丁，无其他边，无自环，关系在培训前固定且为无向。接受示范培训记1，未接受记0；结果为下一季采用新技术记1、未采用记0。评价全部四户，名单在试点前固定。\n\n## trial\n\n过去试点是在四户中均匀抽取恰好两户培训，六份两人名单等概率。这是历史试点的完整分配规则；不是未来两个方案的抽签概率。\n\n## science\n\n本演示拟采用：上述完整随机分配律已知；完整培训名单与四户在所有完整名单下的潜在结果独立；观察结果对应实际完整培训名单；网络在评价期间固定；所需均值存在且有限。\n\n## information\n\n本演示的理论输入是一项覆盖四户的完整符号总体联合分布：四户的采用结果与完整培训向量的联合分布。它来自同一试点研究；这里没有给定任何均值数值，不是四条样本记录。未来政策只含问题中列出的两份完整方案，各占1/2。",
+          "text": "## study\n\n文献启发的合成演示，不是原论文数据。名单顺序见对象表。接受示范培训记1，未接受记0；结果为下一季采用新技术记1、未采用记0。评价全部四户，名单在试点前固定。\n\n## trial\n\n过去试点是在四户中均匀抽取恰好两户培训，六份两人名单等概率。这是历史试点的完整分配规则；不是未来两个方案的抽签概率。\n\n## science\n\n本演示拟采用：上述完整随机分配律已知；完整培训名单与四户在所有完整名单下的潜在结果独立；观察结果对应实际完整培训名单；网络在评价期间固定；所需均值存在且有限。\n\n## information\n\n本演示的理论输入是一项覆盖四户的完整符号总体联合分布：四户的采用结果与完整培训向量的联合分布。它来自同一试点研究；这里没有给定任何均值数值，不是四条样本记录。未来政策只含问题中列出的两份完整方案，各占1/2。",
           "label": "study_protocol.md"
         },
         {
@@ -8236,6 +8374,27 @@
         "四户等权，每个目标名单在历史四选二设计中都有正概率；结果是两个完整政策均值各乘1/2。"
       ],
       "execution_boundary": "本次网页输出 POINT 并重放通过；没有代入总体数值，不与论文的实证效果数值比较。"
+    },
+    "network_files": {
+      "files": [
+        {
+          "role": "network_nodes",
+          "name": "objects.csv",
+          "path": "demo/materials/example-chain/objects.csv",
+          "label": "对象名单"
+        },
+        {
+          "role": "network_edges",
+          "name": "relationships.csv",
+          "path": "demo/materials/example-chain/relationships.csv",
+          "label": "关系表"
+        }
+      ],
+      "declaration": {
+        "kind": "UNDIRECTED",
+        "completeness": "COMPLETE",
+        "description": "培训前确定的交流关系。双方互有交流，关系表列出全部联系。"
+      }
     }
   },
   {
@@ -8251,7 +8410,7 @@
         {
           "source_id": "att_01",
           "kind": "OTHER",
-          "text": "## study\n\n本合成方案的完整研究名单按顺序为：学生01、学生02、学生03、学生04、学生05、学生06、学生07、学生08、学生09、学生10、学生11、学生12。收到反冲突项目的参与邀请记1，未收到邀请记0；邀请后是否实际出席不改变这个编码。结果为学年末是否报告佩戴支持反冲突的手环，佩戴记1，未佩戴记0。结果评价期间为本学年末，两端保持相同；没有另行指定的背景分层或条件筛选。\n\n## network\n\n关系在随机分配前登记并固定，为无向网络、无自身联系。以下是完整边表，没有其他边：[[\"学生01\", \"学生02\"], [\"学生01\", \"学生12\"], [\"学生02\", \"学生03\"], [\"学生03\", \"学生04\"], [\"学生04\", \"学生05\"], [\"学生05\", \"学生06\"], [\"学生06\", \"学生07\"], [\"学生07\", \"学生08\"], [\"学生08\", \"学生09\"], [\"学生09\", \"学生10\"], [\"学生10\", \"学生11\"], [\"学生11\", \"学生12\"]]\n\n## population\n\n评价名单在随机分配前固定，为上述完整名单；逐人比较后等权平均，不按实际处理或结果筛选。\n\n## science\n\n本方案拟采用：完整随机安排与所有对象在各种完整安排下的潜在结果独立；实际观察结果对应实际完整安排；所需平均结果存在且有限。这是待负责人确认的研究前提，不是从一次记录中证明。\n\n## remaining\n\n每个比较端只固定本人处理状态和题目要求的同伴状态，其余完整安排按本方案原随机抽取规则在该端条件下平均。不另外采用“本人和同伴状态相同就足以决定平均结果”的简化假设。\n\n## assignment\n\n本题只研究已经开展项目的一所学校，不比较学校是否开展项目。12名学生事先均有被邀请资格，但**邀请名单具体如何产生、每组抽取多少人、每份名单概率是否相同，材料没有说明**。因此不能默认“两组各独立抽2人”，也不能把未说明的名单规则补成均匀抽取。\n\n## exposure\n\n使用上述固定朋友网络。至少一名朋友收到邀请记同伴状态1，没有任何朋友收到邀请记同伴状态0；不按过半人数分类。\n\n## information\n\n理论识别允许使用完整12人名单中每人的总体条件平均结果，范围是本人未获邀、至少一名朋友获邀，以及本人未获邀、没有朋友获邀两种条件。该符号总体算子尚未填入数值，不是一次学年末调查的样本均值。",
+          "text": "## study\n\n本合成方案的完整研究名单按顺序为：学生01、学生02、学生03、学生04、学生05、学生06、学生07、学生08、学生09、学生10、学生11、学生12。收到反冲突项目的参与邀请记1，未收到邀请记0；邀请后是否实际出席不改变这个编码。结果为学年末是否报告佩戴支持反冲突的手环，佩戴记1，未佩戴记0。结果评价期间为本学年末，两端保持相同；没有另行指定的背景分层或条件筛选。\n\n## population\n\n评价名单在随机分配前固定，为上述完整名单；逐人比较后等权平均，不按实际处理或结果筛选。\n\n## science\n\n本方案拟采用：完整随机安排与所有对象在各种完整安排下的潜在结果独立；实际观察结果对应实际完整安排；所需平均结果存在且有限。这是待负责人确认的研究前提，不是从一次记录中证明。\n\n## remaining\n\n每个比较端只固定本人处理状态和题目要求的同伴状态，其余完整安排按本方案原随机抽取规则在该端条件下平均。不另外采用“本人和同伴状态相同就足以决定平均结果”的简化假设。\n\n## assignment\n\n本题只研究已经开展项目的一所学校，不比较学校是否开展项目。12名学生事先均有被邀请资格，但**邀请名单具体如何产生、每组抽取多少人、每份名单概率是否相同，材料没有说明**。因此不能默认“两组各独立抽2人”，也不能把未说明的名单规则补成均匀抽取。\n\n## exposure\n\n使用上述固定朋友网络。至少一名朋友收到邀请记同伴状态1，没有任何朋友收到邀请记同伴状态0；不按过半人数分类。\n\n## information\n\n理论识别允许使用完整12人名单中每人的总体条件平均结果，范围是本人未获邀、至少一名朋友获邀，以及本人未获邀、没有朋友获邀两种条件。该符号总体算子尚未填入数值，不是一次学年末调查的样本均值。",
           "label": "study_protocol.md"
         },
         {
@@ -8288,6 +8447,27 @@
         "12人等权的条件均值差符合设计平均的识别形式；没有追加暴露充分性。"
       ],
       "execution_boundary": "缺规则时不生成证书。补充规则并确认原已列出的科学条件后，POINT 与证书重放通过；不复现论文样本或表格数值。"
+    },
+    "network_files": {
+      "files": [
+        {
+          "role": "network_nodes",
+          "name": "objects.csv",
+          "path": "demo/materials/lit_school/objects.csv",
+          "label": "对象名单"
+        },
+        {
+          "role": "network_edges",
+          "name": "relationships.csv",
+          "path": "demo/materials/lit_school/relationships.csv",
+          "label": "关系表"
+        }
+      ],
+      "declaration": {
+        "kind": "UNDIRECTED",
+        "completeness": "COMPLETE",
+        "description": "项目邀请前登记的学生朋友关系；本次分析使用这份固定、完整的无向关系表，没有自身联系。"
+      }
     }
   },
   {

@@ -127,5 +127,7 @@ def test_new_iv_reading_requires_coding_inventory_but_old_records_still_parse():
     assert 'binary_coding_complete' not in iv_reader.inspect(case,s)['study']['value']
     with pytest.raises(ValueError,match='COMPLETENESS_REQUIRED'):iv_reader.inspect_current(case,s)
     s['study']['value']['binary_coding_complete']={k:True for k in ('instrument','treatment','outcome')}
+    with pytest.raises(ValueError,match='IV_EVENT_CODING_CONFLICT'):iv_reader.inspect_current(case,s)
+    s['study']['value']['outcome_event_code']=1
     assert iv_reader.inspect_current(case,s)['study']['value']==s['study']['value']
     assert iv_prepared(case,s)['joint_entry']['state']=='REVIEW_REQUIRED'

@@ -22,15 +22,21 @@ def test_stopping_declarations_checked_without_automatic_value_changes(defect,ca
         stages.append(stage)
         if stage=='joint_source_read':return bad
         if stage=='joint_source_read_retry1':
-            assert 'READING_OMISSION' in str(json.loads(request['user_prompt'])['reading_feedback_not_evidence'])
-            current=good;return good
+            body=json.loads(request['user_prompt'])
+            findings=body['source_audit_findings_not_evidence']
+            assert [(row['field'],row['verdict']) for row in findings]==[
+                ('facts.additional_restrictions','READING_ERROR')]
+            assert body['output_schema']['properties']['updates']['required']==['additional_restrictions']
+            current=good
+            return dict(binding=body['repair_binding'],updates=dict(
+                additional_restrictions=deepcopy(good['additional_restrictions'])))
         if stage.startswith('joint_source_audit'):return audit(case,current)
         if stage.startswith('joint_condition_semantics'):
             # Deliberately simulate agreement here: this test exercises the
             # later stop-diagnosis gate even if both earlier readers miss it.
             from test_observational_condition_evidence import mocked_inventory
             inventory=mocked_inventory(case,current)
-            if defect=='extra':
+            if current is bad and defect=='extra':
                 # Keep this test focused on the later stop review: the source
                 # inventory also reports a distinct restriction in the same
                 # broad fixture paragraph, not solely known basic premises.

@@ -92,12 +92,36 @@ class ObservationalTarget(Cited):
     first: LocalArm
     second: LocalArm
     population: list[str] | None
-    aggregation: Literal['SINGLE','EQUAL_MEAN','OTHER','UNKNOWN']
+    aggregation: Literal['SINGLE','EQUAL_MEAN','WEIGHTED_MEAN','OTHER','UNKNOWN']
+    aggregation_weights: dict[str,str] | None = Field(default=None,description=(
+        'For WEIGHTED_MEAN, the explicitly supplied nonnegative weight of each population member, '
+        'as exact rational strings summing to one. Preserve all weights; never normalize or substitute equal weights. '
+        'Leave null when the actual weights are missing, and for other aggregation modes. '
+        'These are target facts, not additional scientific restrictions.'))
+    weights_fixed_before_treatment: Declaration | None = Field(default=None,description=(
+        'For a weighted target, retain whether the evaluation weights were fixed before treatment, '
+        'with the original source. Population or network timing alone is not evidence for weight timing. '
+        'This fact belongs here, not in additional_restrictions.'))
     population_fixed_before_treatment: Declaration = Field(description=population_contract.RULE)
     shared_outcome_and_context: Declaration
     averaging: Literal['OBSERVED_ALLOCATION_CONDITIONAL','SHARED_PRETREATMENT_STRATUM','OWN_AND_NEIGHBOR_BINARY_FEATURE','OTHER','UNKNOWN'] = Field(description=(
         'Target definition, not a method choice: average remaining arrangements by the observed conditional law at fixed W; '
         'or average exposure potential outcomes over a common pretreatment stratum B; or over each object\'s local C_i=(own binary X, number of ALL graph neighbours with X=1). Unknown stays UNKNOWN.'))
+
+    @model_validator(mode='after')
+    def check_weights(self):
+        from .evaluation_weights import selected
+        if self.aggregation_weights is not None:
+            selected(dict(population=self.population,aggregation=self.aggregation,aggregation_weights=self.aggregation_weights))
+        if self.aggregation!='WEIGHTED_MEAN' and self.weights_fixed_before_treatment is not None:
+            raise ValueError('WEIGHT_TIMING_WITHOUT_WEIGHTED_TARGET')
+        return self
+
+    @model_serializer(mode='wrap')
+    def serialize(self,handler):
+        out=handler(self)
+        # Historical readings and certificates retain their exact payload.
+        return {k:v for k,v in out.items() if k not in ('aggregation_weights','weights_fixed_before_treatment') or v is not None}
 
 class ScopedDeclaration(Declaration):
     covered_nodes: list[str]
@@ -262,10 +286,12 @@ class OtherInformation(Cited):
     availability: Literal['FINITE_SAMPLE','SYMBOLIC_POPULATION_OPERATOR','UNKNOWN']
     outcome_nodes: list[str]
     description: str = Field(description=(
-        'What is actually supplied or still unknown, with variable definitions/coding, known population masses, '
+        'What is actually supplied or still unknown, with known population masses, '
         'known probabilities and mean-table coverage preserved. If an incomplete joint law cannot fit a typed '
         'operator, retain all known and missing parts here; do not omit a profile or normalize its remaining masses. '
         'OTHER has no profiles or covered_cells fields: express their known content in this cited description. '
+        'Variable definitions/coding already recorded in study need not be repeated here when the same variables, '
+        'population and period apply. Different source-specific coding, missing definitions or conflicts must remain explicit. '
         'No invented population model. OTHER information is retained and blocks this adapter.'))
     complete_law_and_mean_scope: Declaration | None = None
     same_study_and_context: Declaration | None = None
@@ -302,6 +328,7 @@ class ObservationalEffectsReading(BaseReading):
     sample_arm_support: SampleArmSupport | None = Field(default=None,description='有限样本路线的总体正支持声明；未提供则留null。它不是样本频率，也不新增随机化或暴露充分性。')
     not_adopted_declarations: list[Note] = Field(default_factory=list,description=(
         '只保留原文明示本次不采用、且没有对应命名条件字段的其他假设或简化。'
+        '是否对应须同时核对保持相同的变量、暴露映射、个体结果或均值、给定条件及对象范围，不能仅按关键词归类。'
         '保留完整含义及引文，不视为本次采用的额外限制。已有命名条件的拒绝仍须填该条件value=false，不能移到这里逃避方法检查。'
         '尚未决定、矛盾、禁止某种处理/政策、限制结果大小的负向约束不能放入此处；它们仍是必要待定事项或真实限制。'))
     mean_relations: list[MeanRelation] = Field(default_factory=list,max_length=16,description='Source-bound relations between the original two potential means; retain scope, role and adoption. '+MEAN_RELATION_GUIDANCE)
@@ -386,23 +413,27 @@ STRATIFIED_ARM_LAW：按处理前共同分层B记录总体质量和分配资料�
 NODEWISE_ARM_LAW：按完整处理前X配置记录总体质量和分配资料；probabilities字典表示原文明确声明的配置内独立分配。结果均值按局部C_i而非整个X索引。
 NODEWISE_MIXTURE_ARM_LAW：按完整X配置记录总体质量、已声明的混合成分及权重；成分内probabilities字典表示原文明确声明的独立分配，结果均值仍按局部C_i索引。
 上面后三类有完整与明确缺项两种记录：只有分层/配置占比完整、population_strata_complete=true且assignment_law_complete=false、complete_law_and_mean_scope=false（均有原文引用）时，才使用缺项表示。probabilities整个为null表示该层或该混合成分的联合规律未知，既不声明独立，也不声明各点概率相同。字典内的null只表示在已明确独立的规律中缺一个节点概率。若混合成分及其权重已知、成分联合规律未知，必须保留该成分和权重并填probabilities=null；不能因为沿用混合类型就把它认作乘积分布，更不能删掉已知成分。mixture_components=[]只用于连混合组成也未提供的整层未知规律。缺项表示不构成完整POINT资料。
-原文必须支持这些联合律含义，不能从边际比例擅自推导。上述operator和参数已经表达的联合分布/因子分解不再另填additional_restrictions；该字段只容纳合同尚未表达的额外科学限制。复核应按这些定义理解字段，不能要求模型为同一语义再加一条限制。'''
+原文必须支持这些联合律含义，不能从边际比例擅自推导。上述operator和参数已经表达的联合分布/因子分解不再另填additional_restrictions；该字段只容纳合同尚未表达的额外科学限制。复核应按这些定义理解字段，不能要求模型为同一语义再加一条限制。
+Population-mean representation: these typed population operators describe which observational means are available for a symbolic identification formula. covered_cells contains coordinates and source references, not a numeric mean-value field. This remains its meaning when a supplied table contains numerical means. Preserve the original table in the cited sources and its actual coordinate coverage; do not invent a value field, duplicate the table as OTHER/additional_restrictions, or reject an otherwise faithful reading merely because numeric means are not copied into coordinate-only fields. Probability parameters, stratum masses and mixture weights DO have numeric fields and must be copied exactly when known. Symbolic mean coverage does not certify a numerical answer or a later data extraction. Contradictory tables, wrong coordinates, sample-versus-population confusion and unsupported completeness remain reading errors. A separate constraint on potential means or an interventional distribution must still be retained in mean_relations or additional_restrictions; it is not ordinary observational table data. A route that needs numerical means must extract and check them from the original bound sources separately; this scope contract never supplies invented values.'''
 DECLARATION_STATUS_GUIDANCE='''区分研究采用态度与逻辑推导说明：“本次明确不采用此条件”才是false；“不能由定义推出/不据此假定”只否认推导依据，不等于声明条件为假或本次拒绝采用。如没有另行采用或拒绝声明，value=null。后续明确采用可以解决原先未决定，但不能覆盖明确矛盾。此规则对读取和来源复核相同。'''
+DECLARATION_SCOPE_GUIDANCE='''Match the proposition before its adoption status: study units, arrangements being compared, variables held equal, exposure mapping, individual outcomes versus means, and conditioning variables must agree with the named field. Read contextual definitions, but do not silently add a variable to the equal-state comparison. Equality given the same peer status alone and equality given both the same own treatment and peer status are different propositions. An explicit refusal to impose one proposition is not a logical assertion that it is false and does not automatically refuse a stronger or weaker proposition. Likewise, withholding an equality of means is not a declaration about individual-outcome equality. If only a differently scoped simplification is explicitly not adopted, retain that exact refusal and its evidence in not_adopted_declarations (OTHER/NOT_ADOPTED in the independent inventory); leave the unmatched named declaration null/UNSTATED unless another passage states its status. Do not mark an adopted restriction, a contradiction or an undecided statement as a refusal note. A refusal that does match a named prerequisite must stay in that named field. These rules do not depend on the method eventually selected and do not grant scientific approval.
+中文同义：先核对声明的完整命题，再记录采用态度；不自行补入“本人状态也相同”等限定。不同命题的不采用态度不能沿强弱关系推导。同范围同含义的命名条件照常记录，范围不同的明确不采用原样保留，不能把已采用限制或真实矛盾转成不采用附注。'''
 SYSTEM='''读取所选业务目标与原始材料，只返回符合Schema的JSON，不选择数学定理、不判断识别、不批准假设。
 每个有source_ids的对象，其引用须共同支持全部语义字段；只用本次source_catalog的s编号，照抄reference_context。上游定位和模型回答不是证据。
 研究单位的关系网络不是变量DAG；study保留完整对象/边、处理编码、结果及时期。固定背景与调整变量不同；明确的条件不能删掉。
 Declaration.value=true仅指明确采用或拟采用；明确不采用为false，未声明或未决定为null。作用域和采用态度独立。已有专门字段完整表达的内容不重复到additional_restrictions；真正未表达的约束必须保留。unresolved保留未表达的缺项和冲突，不填写助手职责说明。
 information逐来源记录范围。有限记录、样本频率和拟合概率只能是FINITE_SAMPLE，不升级为总体律。总体算子可为符号，不要求编造均值数值。概率和质量用精确有理数字符串；只有原文明确完整时才声明完整，不能补零或重新归一化。表行、覆盖范围和定义均需原文依据。
-未用的列表为空、对象或数值为null，未知类别用UNKNOWN；不为了适配填默认值。'''+ '\n'+DECLARATION_STATUS_GUIDANCE
+未用的列表为空、对象或数值为null，未知类别用UNKNOWN；不为了适配填默认值。'''+ '\n'+DECLARATION_STATUS_GUIDANCE+'\n'+DECLARATION_SCOPE_GUIDANCE
 
 def reference_catalog(bundle, *, binding, family):
     return catalog(bundle,documents(bundle),binding=binding,version=MODELS[family].model_fields['version'].annotation.__args__[0])
 
 def make_request(bundle, *, binding, family):
     from .network_design_reading import ASSIGNMENT_GUIDANCE,EXPOSURE_GUIDANCE,STAGE_GUIDANCE
+    from .source_interpretation import RULES as SOURCE_INTERPRETATION
     refs=reference_catalog(bundle,binding=binding,family=family)
     result=request_for_model(bundle,refs,ObservationalReadingWire if family==OBS else MODELS[family])
-    result['system']=SYSTEM+'\n'+GUIDANCE[family]+'\n'+EXPOSURE_GUIDANCE
+    result['system']=SYSTEM+'\n'+SOURCE_INTERPRETATION+'\n'+GUIDANCE[family]+'\n'+EXPOSURE_GUIDANCE
     if family!=OBS:result['system']+='\n'+ASSIGNMENT_GUIDANCE+'\n'+STAGE_GUIDANCE
     else:result['system']+='\n'+OBSERVATIONAL_OPERATOR_SEMANTICS+'\n'+population_contract.RULE+'\n'+population_contract.TIMING_SCOPES
     return result

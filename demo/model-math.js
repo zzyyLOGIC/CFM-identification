@@ -79,13 +79,21 @@
  function bareMath(raw){
   // Long sums may break only at outer binary +/-; retain every signed term.
   // This is layout, not factoring or replacing the model's expression.
-  const pieces=[];let depth=0,start=0;
+  const pieces=[],equalities=[];let depth=0,start=0;
   for(let i=0;i<raw.length;i++){
    const c=raw[i];if('([{'.includes(c))depth++;else if(')]}'.includes(c))depth--;
+   else if(depth===0&&c==='='&&i>0&&!/[!<>=:]/.test(raw[i-1])&&raw[i+1]!=='='&&raw[i+1]!=='>')equalities.push(i);
    else if(depth===0&&'+-−'.includes(c)&&i>start&&/[^\s=+\-−*/]$/.test(raw.slice(0,i).trimEnd())){pieces.push(raw.slice(start,i));start=i;}
   }
   pieces.push(raw.slice(start));
   if(raw.length>45&&pieces.length>2)return math(raw,'\\begin{aligned}&'+pieces.map(bareTex).join('\\\\ &')+'\\end{aligned}',true);
+  // Keep short labels with their right-hand side and nested comparisons intact.
+  // A second long expression can wrap without clipping a trailing decimal.
+  if(raw.length>45&&equalities.some(i=>i>=15)&&!raw.includes('\\')){
+   const breaks=[0,...equalities.filter(i=>i>=15),raw.length];
+   const lines=breaks.slice(1).map((end,i)=>bareTex(raw.slice(breaks[i],end)));
+   return math(raw,'\\begin{gathered}'+lines.join('\\\\ ')+'\\end{gathered}');
+  }
   return math(raw,bareTex(raw));
  }
  function plain(text){

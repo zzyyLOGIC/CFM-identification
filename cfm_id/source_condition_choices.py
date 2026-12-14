@@ -40,7 +40,7 @@ def choice(code, description, scope, status):
         source_status=[status], required_scope=deepcopy(scope))
 
 
-def iv_input(entry, reading):
+def iv_input(entry, reading, *, english=False):
     s = deepcopy(reading); pending = {}
     if not enabled(entry):return s, pending
     st=s['study']['value']; target=s['target']['value']
@@ -51,6 +51,7 @@ def iv_input(entry, reading):
         required.add('monotonicity_direction')
         if s['information']['value']['kind']=='FINITE_SAMPLE':required.add('positive_first_stage')
     cs={c['code']:c for c in s['conditions']}
+    model_status=cs.get('complete_model',{}).get('status')
     for code in sorted(required):
         # Only the optional first-stage record can be absent in the schema.
         if code not in cs and code!='positive_first_stage':continue
@@ -61,6 +62,29 @@ def iv_input(entry, reading):
         c['status']='ADOPTED'
         # This is explicitly a review-origin premise, never fabricated prose.
         c['decision_origin']='EXPLICIT_USER_CHOICE_REQUIRED'
+    # ATE has a native model allowing both directions of participation.
+    # Propose that scope on the existing model review, never infer a source
+    # decision or silently choose it for a cited/undecided direction.
+    mono=cs.get('monotonicity_direction')
+    if (decisions.uses_current_scope(entry) and target['kind']=='ATE'
+            and decisions.unasserted(mono)
+            and model_status in ('ADOPTED','UNKNOWN','UNDECIDED')):
+        description=(
+            ('Use only the listed conditions',
+             'An invitation may encourage some people to participate and discourage others. '
+             'Use this model only if all other restrictions are listed here.')
+            if english else
+            ('只采用本次列出的条件',
+             '允许邀请让一些人更愿意参加，也让另一些人不愿参加。请核对其他限制是否已经列全。'))
+        selection=choice('complete_model',description,dict(scope,
+            target='ATE',monotonicity_direction='NOT_IMPOSED'),model_status)
+        selection['source_status'].append(mono['status'])
+        selection['source_fields']=['complete_model','monotonicity_direction']
+        pending['complete_model']=selection
+        # Only this provisional copy is passed to the existing IV contract.
+        # The worksheet is unselected. receipt() requires explicit acceptance
+        # before the contract can be executed or replayed.
+        mono.update(status='NOT_ADOPTED',decision_origin='EXPLICIT_MODEL_SCOPE_REQUIRED')
     return s,pending
 
 

@@ -11,7 +11,7 @@ from pydantic import Field, model_serializer
 from .population_ate_reading import Strict
 from . import joint_reading as source
 from .compact_study import digest
-from .network_extended_reading import DECLARATION_STATUS_GUIDANCE
+from .network_extended_reading import DECLARATION_STATUS_GUIDANCE,DECLARATION_SCOPE_GUIDANCE
 
 SIGNATURES={
     'full_vector_conditional_exchangeability':('VECTOR_EXCHANGEABILITY','FIXED_W'),
@@ -70,7 +70,11 @@ EXPOSURE_MEAN_EXCHANGEABILITY：本人/同伴状态下的潜在平均结果在�
 conditioning_definition用原文含义说明给定的对象；不得因所选方法需要B就把C_i改叫B。不是这三种声明的保留OTHER，不编造等价关系。
 明确采用ADOPTED；明确不采用NOT_ADOPTED；尚未决定PENDING。用户补充可以解决此前待定，但不能覆盖原文已有的明确矛盾。矛盾保留CONFLICT并给一句易答问题；PENDING可附候选问题，是否需向用户询问由方法条件检查决定，不能为无关的未知条件增加追问；其他状态question=null。
 同一声明在同一对象范围内只留当前一项状态；不同对象分别采用或不采用时，必须分条记录scope_nodes，不是矛盾。对RESULT_SUFFICIENCY及各种交换性，明确采用或拒绝时必须给scope_nodes：全部研究对象为ALL_STUDY_NODES，部分对象为原编号列表；不得按目标需要扩大。基本条件和其他资料若未限定对象范围可为null。引用实际支持它的原文。全部引用使用给定#L片段编号，可省略quote。
-只否认推导依据、没有另行采用或拒绝时记NOT_INFERRED；它不授予也不拒绝科学许可。'''+ '\n'+DECLARATION_STATUS_GUIDANCE
+只否认推导依据、没有另行采用或拒绝时记NOT_INFERRED；它不授予也不拒绝科学许可。'''+ '\n'+DECLARATION_STATUS_GUIDANCE+'\n'+DECLARATION_SCOPE_GUIDANCE
+
+from .source_interpretation import FINITE_MOMENT_DECLARATION_RULE
+RULES += '\n' + FINITE_MOMENT_DECLARATION_RULE
+
 
 def binding(case,reading):return digest(['observational-condition-evidence/1',case,reading])
 

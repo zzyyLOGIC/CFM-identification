@@ -13,6 +13,25 @@ SCOPE = 'ALL_ORIGINAL_TARGET_POTENTIAL_OUTCOMES'
 FIELDS = {'lower', 'upper', 'unit', 'source_id', 'quote', 'basis', 'scope', 'confirmed'}
 
 
+def missing_basic_conditions(facts, required):
+    """Reuse POINT's audited-domain implication without changing declarations.
+
+    A refused condition is never inferred back into the analysis. The existing
+    implication accepts only an unstated moment declaration with a valid
+    all-target bounded outcome definition (including the binary domain).
+    Other basic premises still require their own adopted source declarations.
+    """
+    from cfm_id.local_observation_contract import observational_bounded_mean_basis
+    missing=[]
+    for name in required:
+        if facts['assumptions'][name]['value'] is True:
+            continue
+        if name=='finite_conditional_first_moments' and observational_bounded_mean_basis(facts):
+            continue
+        missing.append(name)
+    return missing
+
+
 def declaration(case, facts, value):
     if facts['study']['outcome_kind'] != 'CONTINUOUS':
         raise ValueError('这项范围补充只用于连续结果；不能改写原结果类型。')

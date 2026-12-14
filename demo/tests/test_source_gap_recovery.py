@@ -31,6 +31,79 @@ def test_gap_request_explicit_json_and_shared_field_meaning():
     assert json.loads(req['user_prompt'])['reading_contract']=='design is the historical assignment law, not future policy'
 
 
+def test_only_identical_readings_share_a_reference_and_validation_stays_bound():
+    case, reading = fixture()
+    proposed = dict(coverage=dict(candidate=reading), information=dict(candidate=deepcopy(reading)),
+                    design=dict(candidate=reading['design']), extra=dict(candidate=dict(reading, remaining=None)))
+    initial = deepcopy((case, reading, proposed))
+    request = gaps.request(case, reading, proposed)
+    body = json.loads(request['user_prompt'])
+    assert '[gap-input/2]' in request['system_prompt']
+    assert body['binding'] == gaps.binding(case, reading, proposed)
+    for key in ('coverage', 'information'):
+        assert body['gaps'][key]['candidate'] == {'$ref': '#/candidate'}
+        body['gaps'][key]['candidate'] = body['candidate']
+    assert body['gaps'] == proposed and (case, reading, proposed) == initial
+    response = gap_answer(case, reading, proposed, 'READING_OMISSION')
+    assert len(gaps.check(case, reading, proposed, response)['findings']) == len(proposed)
+    with pytest.raises(ValueError, match='SOURCE_GAP_REVIEW_STALE'):
+        gaps.check(case, reading, dict(proposed, extra={}), response)
+    with pytest.raises(ValueError, match='SOURCE_GAP_REVIEW_COVERAGE'):
+        gaps.check(case, reading, proposed, dict(response, findings=response['findings'][:-1]))
+
+
+def test_wire_does_not_alias_unknown_false_zero_or_literal_reference():
+    reading = dict(text='study scope ' * 80, verified=False)
+    for value in (None, 0, True, 'false'):
+        issues = {'coverage': dict(candidate=dict(reading, verified=value))}
+        assert gaps._wire_gaps(reading, issues) == (issues, '')
+    literal = {'coverage': dict(candidate=reading), 'value': dict(candidate={'$ref': '#/candidate'})}
+    assert gaps._wire_gaps(reading, literal) == (literal, '')
+    small = {'value': dict(candidate={'x': 1})}
+    assert gaps._wire_gaps({'x': 1}, small) == (small, '')
+
+
+def test_gap_reference_cannot_override_rejection_or_approve_science():
+    case, reading = fixture()
+    proposed = dict(remaining=dict(candidate=reading, declaration_stop=True, reason_code='EXTRA_RESTRICTION'))
+    body = json.loads(gaps.request(case, reading, proposed)['user_prompt'])
+    assert body['gaps']['remaining']['declaration_stop'] is True
+    response = gap_answer(case, reading, proposed, 'DECLARATION_CONFIRMED')
+    row = response['findings'][0]
+    with pytest.raises(ValueError, match='UNSUPPORTED_INFORMATION_MUST_NOT_REPEAT_QUESTION'):
+        gaps.check(case, reading, proposed, response)
+    row['question'] = None
+    assert gaps.check(case, reading, proposed, response)['scientific_approval'] is False
+    with pytest.raises(ValueError):
+        gaps.check(case, reading, proposed, dict(response, scientific_approval=True))
+    row['evidence'] = []
+    with pytest.raises(ValueError, match='SOURCE_GAP_EVIDENCE_REQUIRED'):
+        gaps.check(case, reading, proposed, response)
+
+
+def test_measurement_scope_follows_the_reader_through_audit_and_gap(tmp_path):
+    from cfm_id_llm import network_existing_reading, local_bundle_reading
+    from cfm_id_llm.observed_records import MEASUREMENT_GUIDANCE, SampleObservation
+    from demo.tests.test_local_bundle_entry import fixture as bundle
+    from demo.tests.test_network_existing_entry import fixture as network
+
+    case, _, _, source = bundle(tmp_path)
+    for module, (case, source) in [(local_bundle_reading, (case, source)), (network_existing_reading, network())]:
+        first = module.request(case)
+        inspected = module.inspect(case, source)
+        audit = module.audit_request(case, inspected)
+        contract = json.loads(audit['user_prompt'])['reading_contract']
+        gap = gaps.request(case, inspected, {'coverage': dict(candidate=inspected)}, reading_contract=contract)
+        assert first['system_prompt'].count(MEASUREMENT_GUIDANCE) == 1
+        assert contract.count(MEASUREMENT_GUIDANCE) == 1
+        assert json.loads(gap['user_prompt'])['reading_contract'] == contract
+        assert 'same-round assignment' in contract
+        assert 'Selective recording' in contract
+    assert MEASUREMENT_GUIDANCE not in reader.request(fixture()[0])['system_prompt']
+    values = dict(complete_assignment_recorded=None, outcomes_with_assignment=False, complete_outcome_recording=True)
+    assert SampleObservation.model_validate(values).model_dump(exclude_unset=True) == values
+
+
 def test_omitted_bounds_reread_without_asking_user_or_patching_values():
     case,full=fixture();bad=deepcopy(full);bad['bounds']['value'].update(by_node={},all_assignments=None)
     calls=[]

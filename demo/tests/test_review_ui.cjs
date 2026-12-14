@@ -8,6 +8,25 @@ const {test} = require('node:test');
 const app = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
 const clone = x => JSON.parse(JSON.stringify(x));
 
+test('condition comparison requires an editable model, not just a finite-mean certificate',()=>{
+ const page={};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../condition-comparison.js'),'utf8'),{window:page});
+ const entry={state:'PARTIAL',completed:true,operation:'NETWORK_FINITE_POLICY',
+              problem:{version:'finite-mean-joint-1'},native_result:{certificate:{}}};
+ const result={independent_replay:true,state:'PARTIAL',direct_verification:{joint_entry:entry}};
+ const eligible=()=>page.ConditionComparisonUI.eligible(result);
+ entry.projection={version:'randomized-full-assignment-means/1'};
+ assert.equal(eligible(),false);
+ entry.state=result.state='POINT';
+ assert.equal(eligible(),false);
+ entry.state=result.state='PARTIAL';
+ delete entry.projection;
+ entry.native_result.certificate.kind='NETWORK_MEAN_OUTER_BOUND';
+ assert.equal(eligible(),false);
+ delete entry.native_result.certificate.kind;
+ assert.equal(eligible(),true);
+});
+
 test('multi-question receipt is shown only for the current delivered bundle',()=>{
  const h=harness(fixture());
  h.context.r={estimation_handoff_allowed:true,joint_entry:{operation:'NETWORK_LOCAL_BUNDLE',message:'两问已分别核验',parts:[],reading:{information:[],conditions:[]}}};
@@ -21,6 +40,45 @@ test('multi-question receipt is shown only for the current delivered bundle',()=
  h.context.r.estimation_handoff_allowed=false;
  h.context.receipt={state:'QUEUED',mode:'ESTIMATE_POINT_BUNDLE',target_count:2,query_count:4};
  assert.doesNotMatch(vm.runInContext('directAnswerHTML(r,receipt)',h.context),/已登记/);
+});
+
+test('a partial reply keeps the answered fact and cannot announce completed verification',()=>{
+ const h=harness(fixture());
+ const report={network_update:{fields:['design'],pending_fields:['information.1.observation'],record_timing:'NOT_UPDATED'},
+   joint_entry:{operation:'NETWORK_LOCAL_BUNDLE',state:'NEEDS_INPUT',message:'还需核对记录',reading:{},
+     parts:[{state:'READY',question:'Question A',target:{}}]}};
+ h.context.run={busy:false,result:report,user_question:{items:['缺的是哪一列？'],message:'保留原始编号'}};
+ vm.runInContext('renderClarification(run)',h.context);
+ const questions=h.element('#clarification-questions').innerHTML;
+ assert.match(questions,/已记下分配方式/);assert.match(questions,/保留原始编号/);assert.match(questions,/缺的是哪一列/);
+ const answer=vm.runInContext('directAnswerHTML(run.result,null)',h.context);
+ assert.match(answer,/需要补充信息/);assert.doesNotMatch(answer,/各问分别核验|等待确认研究前提/);
+ report.network_update={fields:['information.1.observation.outcomes_with_assignment'],
+     pending_fields:['information.1.observation'],record_timing:'RECORDED'};
+ assert.match(vm.runInContext('replyProgressHTML(run.result)',h.context),/已记下你补充的记录信息/);
+ assert.equal(vm.runInContext('recordTimingNote(run.result.network_update)',h.context),'');
+ report.joint_entry.state='REVIEW_REQUIRED';
+ assert.equal(vm.runInContext('replyProgressHTML(run.result)',h.context),'');
+ assert.match(vm.runInContext('directAnswerHTML(run.result,null)',h.context),/等待确认研究前提/);
+});
+
+test('an inventory choice never substitutes for a joint participation assumption',()=>{
+ const h=harness(fixture()),form=h.element('#network-condition-form');
+ form.dataset={};form.querySelector=()=>null;
+ const item={code:'complete_model',requires_choice:true,label:'清单',explanation:'请检查',quote:''};
+ const sheet={binding:'listing',decision_format:'condition-decisions/1',items:[item]};
+ h.context.run={busy:false,result:{joint_entry:{operation:'BINARY_IV_SOURCE'},condition_review:sheet}};
+ const render=()=>{vm.runInContext('renderNetworkConditions(run)',h.context);return h.element('#network-condition-items').innerHTML;};
+ const inventory=render();
+ assert.doesNotMatch(inventory,/以下前提在材料中尚未明确采用/);
+ assert.match(inventory,/<select required name="complete_model"><option value="">请选择/);
+ assert.match(inventory,/value="ADOPTED">已列全/);assert.match(inventory,/value="DECLINED">未列全/);
+ assert.match(inventory,/value="UNSURE">暂不确定/);assert.doesNotMatch(inventory,/ selected/);
+ item.source_fields=['complete_model','monotonicity_direction'];sheet.binding='combined';
+ const combined=render();
+ assert.doesNotMatch(combined,/value="ADOPTED">已列全/);
+ assert.match(combined,/以下前提在材料中尚未明确采用/);
+ assert.match(combined,/value="ADOPTED">本次采用/);assert.equal(h.requests.length,0);
 });
 
 test('multi-question reading failures show diagnostics without asking for scientific assumptions',()=>{
@@ -92,6 +150,7 @@ function harness(view) {
       return {ok:true,json:async()=>({...clone(view),busy:true})};
     },
   });
+  context.window=context;
   context.katex=require('../vendor/katex/katex.min.js');
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../model-math.js'),'utf8'),context);
   vm.runInContext(app.replace(/init\(\);\s*$/, ''), context);
@@ -179,6 +238,32 @@ test('an unproved status does not certify the model answer',()=>{
     assert.match(html,/模型原文&lt;1&gt;/);
     assert.doesNotMatch(html,/数学核验已纠正|完整声明下的数学结果|条件化数学结果与重放证据/);
   }
+});
+
+test('policy bounds distinguish attainable endpoints from an enclosing range',()=>{
+  const h=harness(fixture());
+  const certificate={kind:'NETWORK_MEAN_OUTER_BOUND',status:'PARTIAL',sharp:false,lower:'-1/8',upper:'1/2'};
+  const target={quantity:'DIFFERENCE',description:'Compare two plans'};
+  const entry={operation:'NETWORK_FINITE_POLICY',state:'PARTIAL',message:'Checked',completed:true,
+    reading:{target:{value:target},conditions:[]},problem:{outcome_domain:'BINARY'},
+    projection:{version:'randomized-full-assignment-means/1'},native_result:{certificate}};
+  h.context.report={joint_entry:entry,independent_replay:true,estimation_handoff_allowed:true};
+  const render=()=>vm.runInContext('directAnswerHTML(report,null)',h.context).split('<pre>')[0];
+  assert.match(render(),/已核验保守范围/);
+  h.context.IdLanguage={text:(zh,en)=>en};
+  assert.match(render(),/Verified outer bounds/);
+  assert.match(render(),/-12.5 to 50 percentage points/);
+  assert.match(render(),/Other limits could narrow/);
+  assert.doesNotMatch(render(),/Both endpoints are possible/);
+  target.quantity='MEAN';certificate.lower='0';
+  assert.match(render(),/0% to 50%/);
+  entry.problem.outcome_domain='REAL';
+  assert.doesNotMatch(render(),/percentage points|50%/);
+  delete certificate.kind;
+  Object.assign(certificate,{sharp:true,version:'finite-mean-joint-1'});
+  assert.match(render(),/Verified sharp bounds/);
+  assert.match(render(),/Both endpoints are possible/);
+  assert.doesNotMatch(render(),/Other limits could narrow/);
 });
 
 test('policy bounds, original answer and receipt refer to distinct evidence',()=>{
@@ -290,6 +375,82 @@ test('nested original answers display as model opinion without changing the verd
  assert.equal(JSON.stringify(h.context.raw),before);
 });
 
+test('numeric pairs are readable without changing the model status or raw answer',()=>{
+ const h=harness(fixture());
+ h.context.raw={answers:[{status:'NOT_POINT',value:['-1','1']}]};
+ const html=vm.runInContext('modelOriginalHTML(raw)',h.context);
+ assert.match(html,/不能点识别/);
+ assert.match(html,/模型给出的数值<\/span> · \[-1, 1\]/);
+ assert.doesNotMatch(html,/模型认为只能确定范围/);
+ assert.deepEqual(h.context.raw.answers[0].value,['-1','1']);
+});
+
+test('a declined assumption is distinct from lack of method coverage',()=>{
+ const h=harness(fixture());
+ h.context.report={joint_entry:{state:'UNSUPPORTED',reason_code:'REQUIRED_PREMISE_NOT_ADOPTED',
+  message:'The study rejects this assumption.',reading:{study:{value:{period:'May'}}},
+  audited_stopping_conditions:[{status:'NOT_ADOPTED',evidence:[{quote:'Declined <script>.'}]}]}};
+ const html=vm.runInContext('directAnswerHTML(report,null)',h.context);
+ assert.match(html,/本路线已停止/);
+ assert.doesNotMatch(html,/当前完整材料尚不支持|<script>/);
+ assert.match(html,/Declined &lt;script&gt;/);
+ assert.match(html,/查看读取的问题与时期/);
+});
+
+test('explain only a reviewed, unresolved condition in its own scope',()=>{
+ const h=harness(fixture());
+ const entry={reading:{conditions:[{code:'consistency',status:'UNKNOWN'}]},
+  audit:{network_premises:{version:'network-premises/1','conditions.0':'ASSIGNMENT_LOG_ONLY'},
+   findings:[{field:'conditions.0',verdict:'MATCH'}]}};
+ const item={code:'consistency',requires_choice:true};
+ const show=()=>vm.runInContext('premiseGapHTML(item,entry)',Object.assign(h.context,{item,entry}));
+ assert.match(show(),/谁接受了处理/);
+ entry.audit.findings[0].verdict='READING_ERROR';assert.equal(show(),'');
+ entry.audit.findings[0].verdict='MATCH';item.requires_choice=false;assert.equal(show(),'');
+ item.requires_choice=true;entry.reading.conditions.push({code:'consistency',status:'ADOPTED'});
+ assert.equal(show(),'');
+ entry.reading.conditions.pop();delete entry.audit.network_premises;assert.equal(show(),'');
+});
+
+test('scope text distinguishes actual records, fixed links and the requested averages',()=>{
+ const h=harness(fixture());
+ h.context.scope={nodes:['A','B'],target_indices:[1]};
+ const show=kind=>{h.context.scope.assignment_scope=kind;return vm.runInContext('decisionScopeHTML(scope)',h.context);};
+ for(const [key,text] of Object.entries({
+  OBSERVED_CONSISTENCY:'实际完整安排',FIXED_PRETREATMENT_NETWORK:'分配前确定',
+  TARGET_EVENT_MEANS:'仅限所列问题',DECLARED_BINARY_IV_MODEL:'本次人群',
+  DECLARED_VARIABLE_CAUSAL_MODEL:'本次因果图'
+ })){
+  const html=show(key);assert.ok(html.includes(text));assert.doesNotMatch(html,/所有完整处理安排/);
+ }
+ assert.doesNotMatch(show('OTHER'),/所有完整处理安排/);
+ h.context.scope.nodes=Array.from({length:40},(_,i)=>'x<'+i+'>');
+ const html=show('ALL_COMPLETE_ASSIGNMENTS');
+ const actual=vm.runInContext("decisionScopeHTML(scope,'consistency')",h.context);
+ assert.match(actual,/每条记录都按当时的完整安排解释/);assert.doesNotMatch(actual,/所有完整处理安排/);
+ assert.match(html,/所有完整处理安排/);assert.match(html,/查看完整名单<\/summary><p>x&lt;0&gt;/);
+ assert.doesNotMatch(html,/x<0>/);
+});
+
+test('a poll preserves a changed decision, while a new study starts with a fresh form',()=>{
+ const h=harness(fixture()),form=h.element('#network-condition-form'),button={};
+ const field={value:'',focus(){}};let submitted=0;
+ form.dataset={};form.querySelector=()=>button;form.elements={namedItem:()=>field};form.requestSubmit=()=>submitted++;
+ const record={decisions:{consistency:'UNSURE'}};
+ const review=h.context.review={id:'study-one',busy:false,result:{joint_entry:{operation:'NETWORK_LOCAL_BUNDLE'},
+   condition_review:{binding:'same-data',decision_format:'condition-decisions/1',
+    items:[{code:'consistency',label:'确认',requires_choice:false,quote:'原文'}]},review_record:record}};
+ const render=()=>vm.runInContext('current=review;renderNetworkConditions(review)',h.context);
+ render();assert.equal(field.value,'UNSURE');
+ assert.doesNotMatch(h.element('#network-condition-items').innerHTML,/已核对的内容/);
+ field.value='';button.onclick();assert.equal(submitted,0);assert.equal(field.value,'');
+ field.value='DECLINED';render();assert.equal(field.value,'DECLINED');
+ button.onclick();assert.equal(submitted,1);assert.equal(field.value,'DECLINED');
+ review.id='study-two';render();assert.equal(field.value,'UNSURE');
+ record.decisions.consistency='DECLINED';render();assert.equal(field.value,'DECLINED');
+ assert.equal(h.requests.length,0);
+});
+
 test('bundle confirmation fills only undecided controls and preserves explicit choices',()=>{
  const h=harness(fixture()), form=h.element('#network-condition-form');let submitted=0;
  const button={}, values={targets:{value:''},consistency:{value:'DECLINED'},finite_means:{value:'UNSURE'}};
@@ -305,13 +466,30 @@ test('bundle confirmation fills only undecided controls and preserves explicit c
  assert.equal(button.type,'submit');assert.equal(button.onclick,null);
 });
 
+test('the old draft stays labelled and binary event coding follows the supplement',()=>{
+  const h=harness(fixture());
+  for(const event of ['0','1',null]){
+    h.context.report={draft:{status:'NEEDS_INPUT'},joint_entry:{
+      operation:'DAG_SINGLE_SOURCE',state:'POINT',message:'已核验',reading:{},audit:{}},independent_replay:true};
+    if(event!==null) h.context.report.coding_update={reading:{event_code:event}};
+    const html=vm.runInContext('directResultHTML(report,null)',h.context);
+    const [draft,verified]=html.split('<section class="library-answer"');
+    assert.equal(draft.includes('补充编码前的初答'),event!==null);
+    assert.equal(draft.includes('<details class="prior-answer">'),event!==null);
+    if(event!==null) assert.ok(verified.includes('所问事件对应编码 <strong>'+event+'</strong>'));
+    else assert.doesNotMatch(verified,/所问事件对应编码/);
+  }
+});
+
 test('same-code scope records do not display a declined group as adopted',()=>{
  const h=harness(fixture());h.context.report={review_record:{decisions:{consistency:'ADOPTED'}},joint_entry:{
   operation:'NETWORK_LOCAL_BUNDLE',message:'分别核验',parts:[],reading:{conditions:[
    {code:'consistency',status:'ADOPTED',statement:'甲采用',covered_nodes:['甲']},
    {code:'consistency',status:'NOT_ADOPTED',statement:'乙不采用',covered_nodes:['乙']}]}}};
  const html=vm.runInContext('directAnswerHTML(report,null)',h.context);
- const adopted=html.split('本次采用的前提与适用范围')[1].split('</details>')[0];
+ const group=html.match(/<summary>本次前提的选择与适用范围<\/summary>([\s\S]*?)<\/details>/);
+ assert.ok(group,'the decision summary must be present');
+ const adopted=group[1];
  assert.match(adopted,/甲采用/);assert.doesNotMatch(adopted,/乙不采用/);
  assert.match(html,/乙不采用/); // The complete source record remains downloadable/visible.
 });

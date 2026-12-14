@@ -41,7 +41,7 @@ def request(case,feedback=None):
     schema['$defs']['Citation']['properties']['source_id']['enum']=list(shared.sources(case))
     for item in schema.get('$defs',{}).values():
         if 'source_ids' in item.get('properties',{}):item['properties']['source_ids']['items']={'type':'string','enum':list(shared.sources(case))}
-    return dict(system_prompt=RULES,user_prompt=json.dumps(dict(binding=digest(case),source_catalog=shared.sources(case),
+    return dict(system_prompt=RULES+'\n'+shared.SOURCE_INTERPRETATION,user_prompt=json.dumps(dict(binding=digest(case),source_catalog=shared.sources(case),
         source_descriptions=shared.source_descriptions(case),output_schema=schema,feedback_not_evidence=feedback),ensure_ascii=False))
 
 def inspect(case,raw):

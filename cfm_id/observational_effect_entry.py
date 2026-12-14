@@ -97,6 +97,9 @@ def plan(case,r):
                     '原评价名单包含'+ '、'.join(denied)+'，但材料明确不对这些对象采用“本人和同伴状态相同则潜在结果相同”的条件。当前方法不能按原目标继续核验；已保留原名单和采用决定，不需要再次回答这项条件。')
     p=legacy_plan(case,s)
     e.update(operation=reader.FAMILY,existing_plan=p,candidate_findings=p.get('exclusions',[]))
+    if 'WEIGHTED_OBSERVATIONAL_INFORMATION_NOT_CONNECTED' in p.get('unsupported_reasons',[]):
+        return workflow.stop(r,'UNSUPPORTED','WEIGHTED_OBSERVATIONAL_INFORMATION_NOT_CONNECTED',
+            '已保留原评价权重。当前加权观察性入口支持共同样本、固定处理前背景及按实际采用规律平均的符号公式；本题的资料或平均方式尚未接入这条加权路线。没有改为等权，也没有判定原目标不可识别。')
     from research_partial.adopted_mean_entry import plan as adopted_mean_plan
     adopted=adopted_mean_plan(case,r,p)
     if adopted is not None:return adopted
@@ -132,7 +135,9 @@ def plan(case,r):
         codes=existing.SCIENCE[existing.P]
         items=[dict(code='target',label='本次比较和平均方式',quote=
             '、'.join(f['target']['population'])+'；本人'+str(f['target']['first']['own'])+'、同伴'+str(f['target']['first']['exposure'])+
-            '，减去本人'+str(f['target']['second']['own'])+'、同伴'+str(f['target']['second']['exposure'])+'。其余安排按固定背景下实际采用规律平均。'),
+            '，减去本人'+str(f['target']['second']['own'])+'、同伴'+str(f['target']['second']['exposure'])+'。其余安排按固定背景下实际采用规律平均。'+
+            ('评价权重：'+'、'.join(n+'='+str(w) for n,w in sample_contract.evaluation_weights(f['target']).items())+'；权重在处理前确定。'
+             if f['target']['aggregation']=='WEIGHTED_MEAN' else '各评价对象等权。')),
             dict(code='sample_scope',label='共同记录与符号公式',quote='保留完整采用名单、结果和处理前背景的共同记录。总体分布仍为未知符号，不使用样本比例替代。'),
             dict(code='sample_arm_support',label='比较状态在总体中均有正概率',quote='对本题每个评价对象，两种比较状态在给定背景下都有正概率。')]
         for code in codes:

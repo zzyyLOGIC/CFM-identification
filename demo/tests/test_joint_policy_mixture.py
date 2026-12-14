@@ -130,6 +130,8 @@ def test_homepage_routes_mixtures_to_the_joint_model(first, second, expected):
                  target=claim('FINITE_POLICY_MIXTURE_CONTRAST' if second else 'FINITE_POLICY_MIXTURE_MEAN'),
                  policy_information=claim('BOUNDED_MEAN_MODEL'))
     audit = prepared(case, reading)['joint_entry']['audit']
+    from demo.tests.joint_fixtures import aligned_scope
+    audit.update(aligned_scope(reading))
     audit.update(audit_fields(reading))
     from demo.tests.joint_fixtures import complete_network_audit
     audit.update(complete_network_audit(evidence, evidence[0]['quote']))

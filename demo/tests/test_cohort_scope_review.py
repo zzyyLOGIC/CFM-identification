@@ -61,7 +61,14 @@ def test_located_gap_patch_keeps_other_fields_and_full_independent_audit(auditor
         assert stage in ('joint_gap_review','joint_audit_question_review')
         assert list(body['gaps'])==[path]
         evidence=reader.fields(case,reader.inspect(case,full))[path]['evidence'] if cause=='READING_OMISSION' else []
-        return dict(binding=gaps.binding(case,body['candidate'],body['gaps']),scientific_approval=False,
+        # The transport may share an identical full reading by reference. Verify
+        # the digest independently against the expanded input before echoing it.
+        expanded = deepcopy(body['gaps'])
+        if expanded[path].get('candidate') == {'$ref':'#/candidate'}:
+            assert '[gap-input/2]' in req['system_prompt']
+            expanded[path]['candidate'] = body['candidate']
+        assert body['binding'] == gaps.binding(case, body['candidate'], expanded)
+        return dict(binding=body['binding'],scientific_approval=False,
             findings=[dict(field=path,cause=cause,evidence=evidence,reason='mock gap classification, no scientific approval',
                 question=None if cause=='READING_OMISSION' else cohort.QUESTION)])
     report=dict(draft={},draft_sha256=digest({}),checks=[])

@@ -13,6 +13,13 @@ def automatic_fixture(tmp_path,monkeypatch):
     fact_reply=engine.call;calls=[]
     def reply(run,request,stage):
         calls.append(stage)
+        if stage=='facts_field_patch':
+            body=json.loads(request['request']['user'])
+            fields=body['fields_to_reread']
+            assert set(fields)==set(body['output_schema']['properties']['fields']['properties'])
+            original=fact_reply(run,run.entry,'facts')
+            return dict(binding_sha256=body['output_schema']['properties']['binding_sha256']['const'],
+                        fields={key:deepcopy(original[key]) for key in fields})
         return {'scientific_approval':False,'findings':[]} if stage.startswith('reading_audit_') else fact_reply(run,request,stage)
     monkeypatch.setattr(engine,'call',reply)
     run.automatic_review=True
@@ -188,13 +195,15 @@ def test_source_audit_locates_one_reread_before_scientific_review(tmp_path,monke
         # public definitions, never private audit reasons or replacement values.
         assert '/unresolved/0' in request['request']['user']
         assert reason not in request['request']['user']
+        assert stage=='facts_field_patch'
+        assert json.loads(request['request']['user'])['fields_to_reread']==['unresolved']
         raw=fact_reply(current,request,stage)
-        if not fixed:raw['unresolved']=deepcopy(original['candidate']['unresolved'])
+        if not fixed:raw['fields']['unresolved']=deepcopy(original['candidate']['unresolved'])
         return raw
     monkeypatch.setattr(engine,'call',reply)
     engine._continue_automatically(run)
-    assert calls[:3]==['reading_audit_1','focused_audit','facts']
-    assert calls.count('facts')==1 and run.automatic_rechecks==1
+    assert calls[:3]==['reading_audit_1','focused_audit','facts_field_patch']
+    assert calls.count('facts_field_patch')==1 and 'facts' not in calls and run.automatic_rechecks==1
     assert run.artifacts['facts_before_recheck_1']==original
     assert run.result is None and not run.reviews
     if fixed:

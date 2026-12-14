@@ -48,11 +48,12 @@ def prepare(run, *, allow_busy=False, audit_findings=None):
         if not source_ids:return {'available':False,'items':[], 'reason':'RECHECK_SOURCE_NOT_LOCATED'}
         quotes=[sheet['source_catalog'][sid].get('text','') for sid in source_ids]
         items.append(dict(path=path,text=item.get('text',''),quotes=quotes))
+        # The audit's private reasoning stays in the local review record.
+        # Locate the issue without feeding its proposed conclusion to the reader.
         issues.append(dict(field_path=path,
                            kind=item.get('recheck_kind','POSSIBLE_DUPLICATION'),
                            source_ids=source_ids,
-                           reason=('独立模型复核定位：'+item['text']) if audit_findings is not None else
-                           '请求对照原材料核对该条说明的字段归属或遗漏；不指定替换值，不要求删除真实限制。'))
+                           reason='请求对照原材料核对该条说明的字段归属或遗漏；不指定替换值，不要求删除真实限制。'))
     if len(issues)>20:return {'available':False,'items':items,'reason':'TOO_MANY_RECHECK_ITEMS'}
     automatic=bool(run.automatic_review and allow_busy)
     feedback=dict(version=sheet['version'],binding_sha256=sheet['binding_sha256'],authority=run.authority,

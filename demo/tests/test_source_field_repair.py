@@ -59,10 +59,13 @@ def test_route_citations_use_exact_fragments():
     assert all('#L' in x for x in citation['properties']['source_id']['enum'])
 
 
-def test_field_patch_still_needs_full_independent_audit():
+@pytest.mark.parametrize('changed',[True,False])
+def test_field_patch_still_needs_full_independent_audit(changed):
     from cfm_id import joint_natural_entry as flow
     from cfm_id_llm.compact_study import digest
     case,s=fixture('DAG_JOINT');calls=[]
+    revised=deepcopy(s)
+    if changed:revised['dag_target']['value']['period']='下个月'
     def call(request,stage):
         calls.append(stage)
         body=json.loads(request['user_prompt'])
@@ -70,15 +73,23 @@ def test_field_patch_still_needs_full_independent_audit():
         if stage=='joint_source_read_retry1':
             # A syntactically correct patch that has not corrected the error.
             assert list(body['output_schema']['properties']['updates']['properties'])==['dag_target']
-            return dict(binding=body['repair_binding'],updates={'dag_target':deepcopy(s['dag_target'])})
-        checked=reader.inspect(case,s)
+            return dict(binding=body['repair_binding'],updates={'dag_target':deepcopy(revised['dag_target'])})
+        checked=reader.inspect(case,revised if stage.endswith('retry1') else s)
         assert set(body['fields'])==set(reader.fields(checked))
-        return dict(binding=reader.binding(case,checked),scientific_approval=False,findings=[
+        from demo.tests.joint_fixtures import aligned_scope
+        return dict(binding=reader.binding(case,checked),scientific_approval=False,**aligned_scope(checked),findings=[
             dict(field=k,verdict='READING_ERROR' if k=='dag_target' else 'MATCH',
                  evidence=v.get('evidence',[]),reason='目标仍有误，不能通过',question=None)
             for k,v in reader.fields(checked).items()])
     report=dict(version='direct-verification/25',draft={},draft_sha256=digest({}),checks=[])
     out=flow.prepare(case,report,call)
+    if not changed:
+        assert calls==['joint_source_read','joint_source_audit','joint_source_read_retry1']
+        assert out['joint_entry']['state']=='READING_RECHECK_REQUIRED' and not out['backend_called']
+        assert out['joint_entry']['attempts'][0]['unchanged_reread']['paths']==['dag_target']
+        assert out['joint_entry']['failure_details'][0]['field']=='dag_target'
+        assert not out.get('condition_review') and not out.get('estimation_handoff_allowed')
+        return
     assert calls==['joint_source_read','joint_source_audit','joint_source_read_retry1','joint_source_audit_retry1']
     assert out['joint_entry']['state']=='READING_RECHECK_REQUIRED' and not out['backend_called']
     assert out['joint_entry']['attempts'][1]['field_repair']['independent_full_audit']
@@ -105,19 +116,24 @@ def test_decoded_observational_field_repairs_only_its_original_wire_field():
     assert repair.request(case,obs,wire,[dict(field='facts.unknown',verdict='READING_ERROR')]) is None
 
 
-def test_observational_wire_patch_requires_new_full_independent_audit():
+@pytest.mark.parametrize('changed',[False,True])
+def test_observational_wire_needs_a_new_full_audit_only_if_changed(changed):
     from cfm_id import joint_natural_entry as flow
     from cfm_id_llm import observational_effect_source as obs
     from cfm_id_llm.compact_study import digest
     from demo.tests.test_observational_effect_entry import fixture as obs_fixture
     case,wire=obs_fixture('observed');calls=[]
+    revised=deepcopy(wire)
+    if changed:
+        target=revised['target']
+        target['first'],target['second']=target['second'],target['first']
     def call(request,stage):
         calls.append(stage);body=json.loads(request['user_prompt'])
         if stage=='joint_source_read':return wire
         if stage=='joint_source_read_retry1':
             assert list(body['output_schema']['properties']['updates']['properties'])==['target']
-            return dict(binding=body['repair_binding'],updates={'target':deepcopy(wire['target'])})
-        checked=obs.inspect(case,wire)
+            return dict(binding=body['repair_binding'],updates={'target':deepcopy(revised['target'])})
+        checked=obs.inspect(case,revised if stage.endswith('retry1') else wire)
         catalog=obs.fields(case,checked)
         assert set(body['fields'])==set(catalog)
         return dict(binding=obs.binding(case,checked),scientific_approval=False,findings=[
@@ -126,10 +142,17 @@ def test_observational_wire_patch_requires_new_full_independent_audit():
             for k,v in catalog.items()])
     report=dict(version='direct-verification/25',draft={},draft_sha256=digest({}),checks=[])
     out=flow.prepare(case,report,call,reader_module=obs)
-    assert calls==['joint_source_read','joint_source_audit','joint_source_read_retry1','joint_source_audit_retry1']
+    expected=['joint_source_read','joint_source_audit','joint_source_read_retry1']
+    if changed:expected.append('joint_source_audit_retry1')
+    assert calls==expected
     assert out['joint_entry']['state']=='READING_RECHECK_REQUIRED' and not out['backend_called']
-    assert out['joint_entry']['attempts'][1]['field_repair']['paths']==['target']
-    assert out['joint_entry']['attempts'][1]['field_repair']['independent_full_audit']
+    if changed:
+        assert out['joint_entry']['attempts'][1]['field_repair']['paths']==['target']
+        assert out['joint_entry']['attempts'][1]['field_repair']['independent_full_audit']
+    else:
+        assert out['joint_entry']['attempts'][0]['unchanged_reread']['paths']==['target']
+    assert out['joint_entry']['failure_details'][0]['field']=='facts.target'
+    assert not out.get('condition_review') and not out.get('estimation_handoff_allowed')
 
 
 @pytest.mark.parametrize('corrected',[True,False])
@@ -158,7 +181,8 @@ def test_period_contract_recovery_rechecks_source_and_keeps_real_conflicts(tmp_p
         assert set(body['fields'])==set(catalog)
         from demo.tests.test_information_scope_audit import source_audit
         return source_audit(case,checked,catalog)
-    report=dict(version='direct-verification/25',draft=draft,draft_sha256=digest(draft),checks=[])
+    report=dict(version='direct-verification/25',draft=draft,draft_sha256=digest(draft),checks=[],
+                network_manifest=table.manifest())
     out=flow.prepare(case,report,call,reader_module=local,planner=entry.plan,gap_resolver=entry.gaps)
     assert calls==['joint_source_read','joint_source_audit','joint_source_read_retry1','joint_source_audit_retry1']
     assert not out['backend_called']

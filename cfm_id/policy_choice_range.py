@@ -56,7 +56,7 @@ def complete(case,r,review):
         for index,(component,(lo,hi)) in enumerate(zip(side,bounds)):
             child=deepcopy(s);fixed=deepcopy(component);fixed.update(probability=None);fixed.pop('probability_bounds',None)
             child['target']['value'].update(quantity='MEAN',components=[fixed],reference_components=None,distribution_complete=None)
-            answer,inputs,trace=entry._execute(child,review)
+            answer,inputs,trace=entry._execute(child,review,reviewed_entry=e)
             if answer.status!='POINT':
                 e['candidate_findings']=trace
                 return flow.stop(r,'UNSUPPORTED','CHOICE_COMPONENT_NOT_IDENTIFIED',entry.native_stop_message(answer))

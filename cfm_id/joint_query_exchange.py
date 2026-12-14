@@ -17,7 +17,15 @@ def operator(report, *, revision=4):
         return bundle_operator(report)
     c=e['native_result']['certificate'];s=e['reading']
     queries=[];weights=[]
-    if c.get('kind')=='NETWORK_MEAN_OUTER_BOUND':
+    if c.get('kind') in ('OBSERVED_LOCAL_OUTER_BOUNDS','ADJUSTED_LOCAL_OUTER_BOUNDS'):
+        # The source-bound replay in packet() validates the projection and its
+        # retained premises. Register that result, not fictitious estimation
+        # queries or a sharp identified set. Formula endpoints may be symbolic.
+        return dict(mode='REGISTER_CERTIFIED_FUNCTIONAL',target=deepcopy(c['target']),queries=[],
+            operator_spec=dict(version='native-functional/1',certificate=deepcopy(c)),
+            sharp=False,identified_functional=dict(operation='CERTIFIED_OUTER_INTERVAL',
+                lower=c['endpoint_formulas'][0],upper=c['endpoint_formulas'][1]))
+    if c.get('kind') in ('NETWORK_MEAN_OUTER_BOUND','RESPONSIVE_POLICY_OUTER_BOUND'):
         # An enclosing interval is not an exact identified set. Register its
         # distinct certificate; do not ask an estimator to treat it as sharp.
         if c['status']=='INCOMPATIBLE':
@@ -51,6 +59,16 @@ def operator(report, *, revision=4):
             i=next(i for i,q in enumerate(queries) if q['id']==key);weights[i]=str(F(weights[i])+coef)
         else:queries.append(dict(id=key,**coordinates));weights.append(str(coef))
         return key
+    if c.get('kind')=='RANDOMIZED_WHOLE_ASSIGNMENT':
+        study = dict(node_order=c['node_order'], study=c['study'], source_binding=e['problem']['source_binding'])
+        for row in c['plans']:
+            for node in c['node_order']:
+                coefficient = F(row['coefficient']) * F(c['target']['weights'][node])
+                mean(coefficient, kind='full_assignment_outcome_mean', unit=node,
+                     assignment=row['assignment'], study=study)
+        return dict(mode='ESTIMATE_POINT', target=c['target'], queries=queries,
+                    operator_spec=dict(version='population-query/1',forms=[weights]),
+                    identified_functional=c['identified_functional'])
     if c.get('kind')=='EXISTING_OBSERVATIONAL_EFFECT':
         from .observational_contrast_orientation import ordered_proof
         result=c['native_outcome']['result'];p=ordered_proof(c);study=result['study'];target=c['target']

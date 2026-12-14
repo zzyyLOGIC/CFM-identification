@@ -64,7 +64,7 @@ def make_server(engine, port=8770):
                 if path=='/':return self.send(200,(PUBLIC/'index.html').read_bytes(),'text/html; charset=utf-8')
                 if path=='/math-library':return self.send(200,(PUBLIC/'math-library.html').read_bytes(),'text/html; charset=utf-8')
                 if path=='/math-library.js':return self.send(200,(PUBLIC/'math-library.js').read_bytes(),'text/javascript; charset=utf-8')
-                if path in ('/condition-comparison.js','/condition-catalog.js','/condition-values.js','/condition-comparison.css'):
+                if path in ('/answer-difference.js','/interface-language.js','/condition-comparison.js','/condition-catalog.js','/condition-values.js','/condition-comparison.css','/run-status.js','/run-status.css'):
                     mime='text/css' if path.endswith('.css') else 'text/javascript'
                     return self.send(200,(PUBLIC/path[1:]).read_bytes(),mime+'; charset=utf-8')
                 if path in ('/app.js','/input-files.js','/model-math.js','/symbolic-bounds.js','/vendor/katex/katex.min.js','/style.css','/favicon.svg'):
@@ -161,7 +161,13 @@ def make_server(engine, port=8770):
     return Server(('127.0.0.1',port),Handler)
 
 
-def integrated_engine(directory, engine_class=Engine, **settings):
+class WebEngine(Engine):
+    """Read the uploaded study independently of the model's candidate answer."""
+
+    network_flow = 'source_parallel'
+
+
+def integrated_engine(directory, engine_class=WebEngine, **settings):
     """Use the same durable, validating receiver for both public launchers."""
     directory = Path(directory)
     root = str(application_root())

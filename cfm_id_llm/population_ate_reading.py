@@ -130,6 +130,11 @@ coverage字段必须检查全部原文，是否遗漏了任何已采用、未决
 """
 
 
+from .source_interpretation import RULES as SOURCE_INTERPRETATION
+READ += '\n' + SOURCE_INTERPRETATION
+AUDIT += '\n' + SOURCE_INTERPRETATION
+
+
 def sources(case):
     result = {s["source_id"]: s["text"] for s in case["sources"]}
     result["question"] = case["business_question"]

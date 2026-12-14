@@ -56,6 +56,32 @@ def test_default_network_contract_accepts_exact_file_references_without_approval
     assert candidate['network']['value']['nodes'] == {'from_network': table.token}
 
 
+@pytest.mark.parametrize('reader', [local, policy])
+def test_one_exact_digest_can_bind_both_arrays(tmp_path, reader):
+    case, table, reading = bound_fixture(tmp_path)
+    request, ref = binding.prepare_claim_request(reader.request(case), table)
+    body = json.loads(request['user_prompt'])
+    graph = deepcopy(reading['network'])
+    graph['evidence'] = [dict(source_id=table.source()['source_id']+'#L1')]
+    graph['value'].update(body['network_file_binding']['file_reference'],complete=None,undirected=None)
+    schema = body['output_schema']
+    Draft202012Validator({'$defs': schema['$defs'], **schema['properties']['network']}).validate(graph)
+    wire = {'network':graph}
+    out = binding.expand_claim_answer(wire,ref)['network']['value']
+    assert out['nodes']==list(table.nodes) and out['edges']==[list(x) for x in table.edges]
+    assert out['complete'] is None and out['undirected'] is None
+    assert graph['value']['edges']=={'from_network_of':'nodes'}
+    for wrong in (None,list(table.nodes),{'from_network':table.token[:-1]},
+                  {'from_network':table.token,'extra':True},{'from_network_of':'edges'}):
+        broken=deepcopy(wire)
+        broken['network']['value']['nodes']=wrong
+        with pytest.raises(NetworkFileError,match='NETWORK_REFERENCE_STALE_OR_WRONG'):
+            binding.expand_claim_answer(broken,ref)
+    graph['evidence']=[]
+    with pytest.raises(NetworkFileError,match='NETWORK_FILE_CITATION_REQUIRED'):
+        binding.expand_claim_answer(wire,ref)
+
+
 @pytest.mark.parametrize('complete', [None, False, True])
 @pytest.mark.parametrize('undirected', [None, False, True])
 def test_file_reference_cannot_approve_completeness_or_direction(tmp_path, complete, undirected):

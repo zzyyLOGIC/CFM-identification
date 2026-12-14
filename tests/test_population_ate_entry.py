@@ -141,6 +141,10 @@ def test_user_does_not_adopt_science_no_solver(decision):
         out=entry.complete(case,p,rec)
         solve.assert_not_called()
     assert not out["proof"] and not out["backend_called"]
+    from cfm_id.run_feedback import summarize
+    assert out['review_record']['decisions']['condition_0']==decision
+    assert summarize({'result':out})['category']==('declined' if decision=='DECLINED' else 'decision')
+    assert out['population_ate']['state']==('NOT_COVERED' if decision=='DECLINED' else 'REVIEW_REQUIRED')
 
 
 def test_semantic_reread_preserves_original_model_answer():

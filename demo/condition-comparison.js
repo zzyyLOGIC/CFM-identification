@@ -6,7 +6,10 @@
  const request=(path,payload)=>root.AutoCFMAPI.request(path,payload);
  function eligible(r){
   const route=r?.direct_verification?.joint_entry||r?.joint_entry;
-  const cert=(r?.direct_verification?.proof||r?.proof)?.certificate;
+  const cert=(r?.direct_verification?.proof||r?.proof)?.certificate||route?.native_result?.certificate;
+  if(route?.operation==='NETWORK_RESPONSIVE_BOUNDS'||['RESPONSIVE_POLICY_OUTER_BOUND','NETWORK_MEAN_OUTER_BOUND'].includes(cert?.kind))return false;
+  // Full-plan means and outcome definitions cannot be edited as assumptions.
+  if(route?.projection?.version==='randomized-full-assignment-means/1')return false;
   if(r?.independent_replay===true&&route?.completed&&route.operation==='NETWORK_OBSERVATIONAL_EFFECTS'&&['ADJUSTED_LOCAL_OUTER_BOUNDS','ADJUSTED_IDENTIFIED_MEAN_CONSTRAINTS'].includes(cert?.kind)&&['POINT','PARTIAL','INCOMPATIBLE'].includes(route.state)&&(!r.state||r.state===route.state))return true;
   if(r?.independent_replay===true&&(!r.state||r.state==='POINT')&&route?.completed&&route.state==='POINT'&&['NETWORK_FINITE_POLICY','NETWORK_OBSERVATIONAL_POLICY'].includes(route.operation))return true;
   if(r?.independent_replay===true&&route?.completed&&route.operation==='BINARY_IV_SOURCE'&&['POINT','PARTIAL','INCOMPATIBLE'].includes(route.state)&&(!r.state||['POINT','PARTIAL','INCOMPATIBLE'].includes(r.state)))return true;

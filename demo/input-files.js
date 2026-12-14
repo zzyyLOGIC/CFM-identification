@@ -64,7 +64,20 @@ async function buildUploadInput(){
  // Older API clients can still request metadata only with share_table_rows:false.
  return {files,share_table_rows:true,...(network?{network}:{}),...(table_mapping?{table_mapping}:{})};
 }
-function inputSelection(){return {use_example_network:!!(selected?.network_files&&$('#use-example-network')?.checked),example_id:selected?.id||null,...(selected?{source_edits:Array.from(document.querySelectorAll('[data-source]')).filter(e=>e.querySelector('.include-source').checked).map(e=>({source_id:e.dataset.source,text:e.querySelector('.source-edit').value}))}:{})};}
+function inputLanguage(){
+ const text=$('#question').value;
+ return /[a-z]/i.test(text)&&!/[\u3400-\u9fff]/.test(text)?'en':'zh';
+}
+function sourcePreview(s){
+ const label=esc(s.label), body='<pre class="source-preview" style="white-space:pre-wrap;max-height:320px;overflow:auto">'+esc(s.text)+'</pre>';
+ const file=['uploaded_network','shared_roster','shared_edges','uploaded_data_schema','uploaded_data_inventory'].includes(s.source_id);
+ return file || s.text.length>1000
+  ? '<details><summary>'+label+' · '+(inputLanguage()==='en'?'View original':'查看原文')+'</summary>'+body+'</details>'
+  : '<h4>'+label+'</h4>'+body;
+}
+function inputSelection(){
+ const common_assumptions=[['consistency','assume-consistency'],['finite_means','assume-finite-means']].filter(([,id])=>$('#'+id)?.checked).map(([code])=>code);
+ return {common_assumptions,response_language:inputLanguage(),use_example_network:!!(selected?.network_files&&$('#use-example-network')?.checked),example_id:selected?.id||null,...(selected?{source_edits:Array.from(document.querySelectorAll('[data-source]')).filter(e=>e.querySelector('.include-source').checked).map(e=>({source_id:e.dataset.source,text:e.querySelector('.source-edit').value}))}:{})};}
 async function checkUploadInput(input){
  const value=await api('/api/input-preview',{reading_mode:$('#reading-mode').value,question:$('#question').value.trim()||'本地文件读取预览，尚未提出识别请求。',...input,...inputSelection()});
  const r=value.receipt, data=value.factual_data, map=value.table_import;
@@ -74,7 +87,7 @@ async function checkUploadInput(input){
   (value.network?`<p>关系文件：${value.network.nodes} 个对象，${value.network.edges} 对联系。已读取全部文件行。</p>`:'')+
   (map?`<p>启用编码 ${esc(map.mapping.treated_value)} → 1；未启用编码 ${esc(map.mapping.untreated_value)} → 0。数值映射未采用的列：${esc(map.unused_columns.join('、')||'无')}；其他工作表：${esc(map.other_sheets.join('、')||'无')}。</p>`:'')+
   (r.issues.length?`<ul class="message error">${r.issues.map(s=>`<li>${esc(s)}</li>`).join('')}</ul>`:'')+
-  `<details><summary>查看本次识别可读取的完整材料</summary>${value.sources.map(s=>`<h4>${esc(s.label)}</h4><pre style="white-space:pre-wrap;max-height:320px;overflow:auto">${esc(s.text)}</pre>`).join('')}</details><p class="muted">${esc(r.message)}</p>`;
+  `<details><summary>查看本次识别可读取的完整材料</summary>${value.sources.map(sourcePreview).join('')}</details><p class="muted">${esc(r.message)}</p>`;
  if(!r.ready)throw Error('部分附件未完整读取，请按读取回执补充文字版、拆分或移除无关部分；尚未调用模型。');
  return value;
 }

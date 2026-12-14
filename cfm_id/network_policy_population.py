@@ -13,6 +13,14 @@ def contexts(s):
 
 
 def validate(s):
+    """Check a population table using the point-functional outcome domain."""
+    validate_records(s)
+    for row in (s.get('exact_means') or {}).get('value') or []:
+        check_mean(row['value'],row['node'],s)
+
+
+def validate_records(s):
+    """Shared coverage checks. Each method must also check its outcome domain."""
     a=contexts(s);nodes=s['network']['value']['nodes'];info=s['information']['value']
     if s['family']['value']=='NETWORK_FINITE_POLICY' and info['assignment_masses']:
         check_declared_design_masses(s)
@@ -46,7 +54,7 @@ def validate(s):
             if (not a and r['context'] is not None) or (a and r['context'] not in labels):raise ValueError('EXACT_MEAN_CONTEXT_INVALID')
             key=(r['context'],r['node'],tuple(r['assignment'][n] for n in nodes))
             if key in keys:raise ValueError('DUPLICATE_EXACT_POPULATION_MEAN')
-            keys.add(key);check_mean(r['value'],r['node'],s)
+            keys.add(key)
             law=next(x for x in a['strata'] if x['label']==r['context'])['assignment_masses'] if a else info['assignment_masses']
             cells=[x['assignment'] for x in law] if law else info['assignment_cells']
             if cells and r['assignment'] not in cells:raise ValueError('EXACT_MEAN_OUTSIDE_SOURCE_COVERAGE')

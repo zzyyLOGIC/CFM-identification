@@ -10,11 +10,51 @@ from typing import Literal
 from pydantic import Field, StrictInt
 from . import joint_reading as shared
 
-VERSION = 'local-target-event-audit/1'
+LEGACY_VERSION = 'local-target-event-audit/1'
+VERSION = 'local-target-event-audit/2'
+
+
+REMAINDER_RULE = """
+Under a fixed quota, check the rule for the remaining assignments when either
+the unit's own treatment or its peer exposure changes, including peer-only contrasts.
+PER_ARM_DRAW uses the original lottery separately conditional on each stated
+combination, keeping the quota. SAME_OTHERS holds the assignments outside that
+comparison fixed or uses one common distribution for them, even if the total changes.
+The same draw rule and the same realized assignments can yield different answers.
+Generic instructions about a draw that do not distinguish these choices are
+ambiguous. An explicit instruction to use the original draw conditional on each
+case is sufficient. Never treat a peer-state label as a count by default.
+The historical mechanism alone never chooses the target. Represent PER_ARM_DRAW
+as ORIGINAL_DESIGN_CONDITIONAL and SAME_OTHERS as OTHER. Use UNKNOWN for a
+genuinely ambiguous target. A later explicit decision about the comparison
+resolves a generic instruction. A reply about the draw alone does not.
+"""
+
+
+def fixed_total(design):
+    """A total is fixed by the specified design, never by the realized count."""
+    kind = (design or {}).get('kind')
+    if kind == 'rerandomized_balanced_binary_v1':
+        return fixed_total(design.get('base_design'))
+    if kind in ('complete_randomization_binary_v1', 'unequal_probability_fixed_quota_binary_v1'):
+        return design['m']
+    if kind in ('two_group_fixed_quota_binary_v1', 'multi_group_fixed_quota_binary_v2_5'):
+        return sum(design['treated_quotas'])
+    return None
+
+
+def needs_rule(reading, target, *, legacy=False):
+    return (target['kind'] == 'CONTRAST' and target.get('first') is not None
+            and target.get('second') is not None
+            and (target['first']['own'] != target['second']['own'] or
+                 (not legacy and target['first']['exposure'] != target['second']['exposure']))
+            and fixed_total(reading['design']['value']) is not None)
 
 
 class Scope(shared.Strict):
     field: str
+    remaining_basis: Literal['PER_ARM_DRAW', 'SAME_OTHERS', 'UNRESOLVED', 'CONFLICTING', 'OTHER', 'NA'] | None = None
+    remaining_evidence: list[shared.Citation] | None = None
     first_own: StrictInt | None
     first_exposure: StrictInt | None
     second_own: StrictInt | None
@@ -27,6 +67,22 @@ def augment(request, reading):
     request=deepcopy(request);body=json.loads(request['user_prompt']);schema=body['output_schema']
     item=Scope.model_json_schema();item.pop('$defs',None)
     item['properties']['field']['enum']=[f'targets.{i}' for i in range(len(reading['targets']))]
+    coupled = [f'targets.{i}' for i,t in enumerate(reading['targets']) if needs_rule(reading,t['value'])]
+    if coupled:
+        item['required'] += ['remaining_basis','remaining_evidence']
+        request['system_prompt'] += """
+In local_target_events, independently examine the original question, instructions
+and follow-up replies. For """ + ', '.join(coupled) + """ supply remaining_basis,
+and cite exactly the source of the target instruction in remaining_evidence.
+Use UNRESOLVED for generic or missing instructions, CONFLICTING for incompatible
+instructions, OTHER for a different specified rule. Cite the question if missing.
+Use NA and null for unaffected questions. An explicit decision must be supported
+by the target instructions, never inferred from a factual quota. If only the
+averaging rule is ambiguous, ask about it once, without asking for the design again.
+"""
+    else:
+        for key in ('remaining_basis', 'remaining_evidence'):
+            item['properties'].pop(key)
     schema['properties'].update(local_target_event_version=dict(type='string',const=VERSION),
         local_target_events=dict(type='array',items=item,minItems=len(reading['targets']),maxItems=len(reading['targets'])))
     schema['required']+=['local_target_event_version','local_target_events']
@@ -44,7 +100,8 @@ peer_basis：本问明确指定用THIS_QUESTION；原文明确共同适用或明
 def check(case, reading, audit, version, raw, *, current=False):
     if version is None and raw is None and not current:
         return audit
-    if version!=VERSION or not isinstance(raw,list):
+    legacy = version == LEGACY_VERSION and not current
+    if (version != VERSION and not legacy) or not isinstance(raw,list):
         raise ValueError('LOCAL_TARGET_EVENT_AUDIT_REQUIRED')
     expected={f'targets.{i}':x['value'] for i,x in enumerate(reading['targets'])}
     if sorted(x.get('field','') for x in raw)!=sorted(expected):
@@ -58,6 +115,29 @@ def check(case, reading, audit, version, raw, *, current=False):
         if unknown and any(scope[k] is not None for k in ('first_exposure','second_exposure')):
             raise ValueError('LOCAL_TARGET_EVENT_UNKNOWN_PEER_HAS_VALUE')
         t=expected[scope['field']];errors=[]
+        if not needs_rule(reading,t,legacy=legacy):
+            if scope.get('remaining_basis') not in (None,'NA') or scope.get('remaining_evidence'):
+                raise ValueError('UNEXPECTED_REMAINING_RULE')
+            scope.pop('remaining_basis',None)
+            scope.pop('remaining_evidence',None)
+        elif not legacy or any(k in item for k in ('remaining_basis','remaining_evidence')):
+            basis = scope.get('remaining_basis')
+            if basis in (None, 'NA') or not scope.get('remaining_evidence'):
+                raise ValueError('QUOTA_COMPARISON_RULE_AND_CITATIONS_REQUIRED')
+            ev = shared.resolve_evidence(case, scope['remaining_evidence'])
+            shared.check_citations(ev, shared.sources(case))
+            scope['remaining_evidence'] = ev
+            required = {'PER_ARM_DRAW':'ORIGINAL_DESIGN_CONDITIONAL',
+                        'SAME_OTHERS':'OTHER', 'OTHER':'OTHER'}.get(basis)
+            f = next(x for x in audit['findings'] if x['field']==scope['field'])
+            if required and required != t['remaining_assignment'] and f['verdict']=='MATCH':
+                f.update(verdict='READING_ERROR', question=None, evidence=ev,
+                         reason='The remaining assignments in this comparison differ from the source instruction. '
+                                'Check the two arms against the original target and any explicit clarification.')
+        else:
+            # Historical certificates predate this audit attribute.
+            scope.pop('remaining_basis',None)
+            scope.pop('remaining_evidence',None)
         for arm in ('first','second'):
             wanted={k:scope[arm+'_'+k] for k in ('own','exposure')};got=t[arm]
             if got is not None and any(got[k]!=wanted[k] for k in wanted):errors.append(arm)
@@ -67,5 +147,5 @@ def check(case, reading, audit, version, raw, *, current=False):
             finding.update(verdict='READING_ERROR',question=None,evidence=scope['evidence'],
                 reason='本问原文的本人/同伴状态与候选两端不一致（'+','.join(errors)+'）；不得借用另一问的同伴条件或把编码定义当作本问限定。按原文重读，未知保留空值，不补条件。')
         checked.append(scope)
-    audit.update(local_target_event_version=VERSION,local_target_events=checked)
+    audit.update(local_target_event_version=version,local_target_events=checked)
     return audit

@@ -96,7 +96,8 @@ def requirements(facts, method, source_index, *, outcome_range=None):
     kind = facts['study']['outcome_kind']
     if kind not in ('BINARY', 'CONTINUOUS'):
         return 'UNSUPPORTED', '当前转换只接受二元结果或有明确取值范围的连续结果。'
-    if any(assumptions[k]['value'] is not True for k in entry.BASIC):
+    from .bounded_outcome_condition import missing_basic_conditions
+    if missing_basic_conditions(facts,entry.BASIC):
         return 'UNSUPPORTED', '一致性、固定网络或有限均值条件未保留，当前分解不能使用。'
     allowed = set(entry.BASIC) | {SUFFICIENCY}
     if (any(c['value'] is True for k, c in assumptions.items() if k not in allowed)

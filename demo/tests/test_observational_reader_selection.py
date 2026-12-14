@@ -80,7 +80,8 @@ def test_unknown_assignment_uses_gap_capable_reader_without_assuming_randomizati
     assert route.select(scope) == 'NETWORK_OBSERVATIONAL_EFFECTS'
     scope['target']['value'] = 'FIXED_POLICY_LEVEL'
     scope['assignment']['value'] = 'UNKNOWN'
-    assert route.select(scope) is None
+    assert route.select(scope) == 'NETWORK_JOINT_MEANS'
+    assert scope['assignment']['value'] == 'UNKNOWN'  # Selecting a reader is not a design assumption.
 
 
 @pytest.mark.parametrize('hint',[None,'OTHER'])
@@ -273,9 +274,9 @@ def test_corrected_randomized_scope_keeps_source_reader_for_actual_missing_rule(
         if stage=='direct_draft':return draft
         if stage.startswith('network_source_route'):
             return source_scope(case,assignment='RANDOMIZED' if stage.endswith('recovery') else 'UNKNOWN')
-        seen.append(json.loads(req['user_prompt'])['reader_scope_to_verify']['assignment']['value'])
+        seen.append(json.loads(req['user_prompt'])['reader_scope_to_verify'].get('assignment',{}).get('value'))
     result=project.direct_then_verify(case,call,population_ate=True)
-    assert seen==['UNKNOWN','RANDOMIZED']
+    assert seen==[None,'RANDOMIZED']  # Unresolved hints are not downstream audit assertions.
     assert result['joint_entry']['state']=='NEEDS_INPUT' and result['draft']==draft
     assert result['reader_selection']['reader']=='NETWORK_LOCAL_BUNDLE'
     assert not result.get('backend_called') and not result.get('estimation_handoff_allowed')

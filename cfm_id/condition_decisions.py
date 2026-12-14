@@ -10,6 +10,8 @@ VERSION = 'condition-decisions/1'
 LOCAL_SCOPE_VERSION = 'local-target-review/2'
 UNIT_CHOICE_FLAG = 'unit_condition_choice_version'
 UNIT_CHOICE_VERSION = 'unit-condition-choice/1'
+SCOPE_FLAG = 'premise_applicability_version'
+SCOPE_VERSION = 'premise-applicability/1'
 EXPLANATIONS = {
     'no_between_unit_interference': ('研究对象之间不互相影响（No interference）',
         '本次分析中，一个对象的结果不受其他对象的处理安排影响。'),
@@ -42,6 +44,16 @@ EXPLANATIONS = {
 
 def enabled(entry):
     return entry.get('condition_confirmation_version') == VERSION
+
+
+def uses_current_scope(entry):
+    """Archived review sheets retain the scope on which they were approved."""
+    return (entry or {}).get(SCOPE_FLAG) == SCOPE_VERSION
+
+
+def unasserted(record):
+    """For a known optional slot only. Never apply to arbitrary restrictions."""
+    return bool(record and record.get('status') == 'UNKNOWN' and not record.get('evidence'))
 
 
 def covers_assignment_scope(record, code, target_index=None):

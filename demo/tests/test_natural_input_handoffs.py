@@ -226,7 +226,20 @@ def test_audit_and_planner_gaps_are_asked_together_without_executing(tmp_path,mo
         assert stage=='joint_audit_question_review'
         body=json.loads(req['user_prompt']);g=body['gaps']
         assert 'design' in g and 'information.0.observation.treatment_matches_definition' in g
-        return dict(binding=source_gap_review.binding(c,body['candidate'],g),scientific_approval=False,
+        # The outgoing request shares identical full candidates. The binding
+        # still covers the expanded evidence, including both proposed gaps.
+        expanded=deepcopy(g)
+        # Prompt-only hints point to missing subfields. They are not new
+        # evidence and the digest must still cover the original planner gaps.
+        from cfm_id_llm.observed_records import RECORD_QUESTIONS
+        path='information.0.observation.treatment_matches_definition'
+        assert expanded[path].pop('outstanding_record_facts') == {
+            path: RECORD_QUESTIONS['treatment_matches_definition']}
+        for gap in expanded.values():
+            if gap.get('candidate') == {'$ref':'#/candidate'}:
+                gap['candidate']=body['candidate']
+        assert body['binding']==source_gap_review.binding(c,body['candidate'],expanded)
+        return dict(binding=body['binding'],scientific_approval=False,
             findings=[dict(field=k,cause='MISSING_IN_SOURCE',reason='原材料缺项',evidence=[],question=k+'请补充。') for k in g])
     out=entry.prepare(c,p,call)
     assert len(out['clarification_questions'])==2 and not out['backend_called']

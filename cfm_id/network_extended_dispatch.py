@@ -119,6 +119,7 @@ def inspect_methods(entry,raw,*,note_review=None,allow_partial_outcome_means=Fal
             field=None
             if family==reading.OBS:
                 if name=='评价名单在处理前固定':field='target.population_fixed_before_treatment'
+                elif name=='评价权重在处理前固定':field='target.weights_fixed_before_treatment'
                 elif name=='两端结果和背景相同':field='target.shared_outcome_and_context'
                 elif hasattr(c.assumptions,name):field='assumptions.'+name
             question=None
@@ -194,6 +195,18 @@ def inspect_methods(entry,raw,*,note_review=None,allow_partial_outcome_means=Fal
             if t.operation=='UNKNOWN' or t.kind=='UNKNOWN' or t.aggregation=='UNKNOWN':missing.append('请明确效应目标、比较方向和平均方式。')
             if 'OTHER' in (t.operation,t.kind,t.aggregation):blocked.append('LOCAL_EFFECT_TARGET_NOT_CONNECTED')
             if t.aggregation=='SINGLE' and t.population and len(t.population)!=1:raise ValueError('SINGLE_TARGET_REQUIRES_ONE_NODE')
+            if t.aggregation=='WEIGHTED_MEAN':
+                # This intake reuses the existing weighted arm compiler for
+                # fixed-W symbolic sample targets. Other contracts stay closed
+                # until their own target/constraint bindings are connected.
+                if not (len(c.information)==1 and c.information[0].operator=='FINITE_SAMPLE'
+                        and t.averaging=='OBSERVED_ALLOCATION_CONDITIONAL'):
+                    blocked.append('WEIGHTED_OBSERVATIONAL_INFORMATION_NOT_CONNECTED')
+                if t.aggregation_weights is None:
+                    question='请说明各评价对象的权重；将保留你给定的比例，不自动改成等权。'
+                    missing.append(question)
+                    source_gap_questions.setdefault('target.aggregation_weights',[]).append(question)
+                require(t.weights_fixed_before_treatment or reading.Declaration(value=None,source_ids=[]),'评价权重在处理前固定')
         if family!=reading.MIX:
             from cfm_id_llm.network_design_reading import missing_exposure,EXPOSURE_GROUPS
             missing+=['请明确暴露定义：'+x for x in missing_exposure(c.exposure,c.study.nodes)]
