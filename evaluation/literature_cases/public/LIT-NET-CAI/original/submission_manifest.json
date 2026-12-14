@@ -1,0 +1,17 @@
+{
+  "case_id": "LIT-NET-CAI",
+  "variant": "original",
+  "variant_cn": "原题",
+  "paper": "Social Networks and the Decision to Insure",
+  "doi": "10.1257/app.20130442",
+  "public": {
+    "business_question": "business_question.md",
+    "data_dictionary": "data_dictionary.md",
+    "study_protocol": "study_protocol.md"
+  },
+  "research_only": {
+    "answer": "../../../research_only/LIT-NET-CAI/original/answer.md"
+  },
+  "expected_outcome": "POINT（论文已报告完整点估计与价格等价）。本次为改编题答案，未运行统计软件；论文给出式(3)(4)与系数，软件当前未复算。",
+  "notes": "题面与参考答案分离；public 不含结果数值与结论。"
+}
