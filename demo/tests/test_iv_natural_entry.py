@@ -4,8 +4,12 @@ from cfm_id import iv_natural_entry as entry,joint_natural_entry as workflow,joi
 from cfm_id_llm import iv_source_reading as reader
 from cfm_id_llm.compact_study import digest
 
+def action_audit():
+    return dict(version='intervention-review/1',requested='参加',recorded='参加',
+                record_ref='s#L1',proposed='参加',relation='SAME_ACTION',link_ref=None)
+
 def fixture(kind='LATE'):
-    text='适配器单元样例：总体、时期、三项二元编码、八格总体表和全部采用条件。'
+    text='适配器单元样例：总体、时期、实际参加培训、三项二元编码、八格总体表和全部采用条件。'
     case=dict(case_id='iv-source-test',business_question='培训参加的效果',sources=[dict(source_id='s',kind='OTHER',text=text)])
     ev=[dict(source_id='s',quote=text)];claim=lambda v:dict(value=v,evidence=ev)
     rows=[('1','0','0','0'),('3/4','0','1/8','1/8')]

@@ -9,13 +9,14 @@ from .joint_reading import Strict, Claim, Condition, MaterialNote, Network, Desi
 from .network_existing_reading import Study, OutcomeBounds
 from .observed_records import MEASUREMENT_GUIDANCE, SampleObservation
 from . import information_scope_audit
+from .information_semantics import separate_records
 from . import local_target_event_audit
 from .information_semantics import (GUIDANCE as INFORMATION_SCOPE_GUIDANCE,
                                     LOCAL_DISTRIBUTION_SCOPE, ASSIGNMENT_RISK_RULE)
 from . import network_population_contract as population_contract
 from .source_interpretation import condition_schema
 from .target_data_scope import rule_for
-from . import network_evidence
+from . import network_evidence, record_scope, local_mean_scope
 
 CONDITION_CODES=('randomization','consistency','fixed_network','finite_means','first_stage_exclusion',
                  network_evidence.PERIOD_CODE)
@@ -63,7 +64,7 @@ class Cell(Arm):
     node: str
 
 
-class ScopedCondition(Condition):
+class ScopedCondition(record_scope.RecordCondition):
     covered_nodes: list[str] = Field(description=(
         'Which units the declaration covers. Fill this also for OBSERVED_CONSISTENCY '
         'and FIXED_PRETREATMENT_NETWORK. Scope over units is separate from scope over '
@@ -104,10 +105,12 @@ class Information(Strict):
                     'assignment. Only an explicit joint outcome vector with that assignment is FULL_JOINT_LAW.')
     availability: Literal['SYMBOLIC_POPULATION_OPERATOR', 'FINITE_SAMPLE', 'UNKNOWN']
     outcome_nodes: list[str]
+    all_attainable_ref: str | None = Field(default=None, description=local_mean_scope.RULE)
     arm_cells: list[Cell] = Field(description=(
         'Use [] for laws, records and unknowns. Only NODE_ARM_MEANS takes a list of '
         'node/own/exposure cells actually covered by the stated mean source. '
-        'Keep all supplied cells. Do not expand to the Cartesian product.'))
+        'Keep all supplied cells. Use [] with all_attainable_ref for an explicit '
+        'universal claim. Do not expand to the Cartesian product.'))
     same_scope: bool | None = Field(description=rule_for('same_scope'))
     target_indices: list[StrictInt] | None = Field(default=None,
         description='Zero-based questions whose outcome is actually measured by this source. Required for per-question outcome definitions; do not infer recording from what the question requests.')
@@ -169,9 +172,11 @@ def contract():
 
 def request(case, feedback=None):
     schema = condition_schema(Reading.model_json_schema(),CONDITION_CODES)
+    record_scope.wire_schema(schema, record_scope.NETWORK, 'ScopedCondition')
     schema['$defs']['Information']['allOf']=[{
         'if': {'properties': {'operator': {'const':'NODE_ARM_MEANS'}}},
         'else': {'properties': {'arm_cells': {'const':[]}}}}]
+    separate_records(schema)
     schema['$defs']['Target']['properties']['fixed_before_assignment'] = network_evidence.timing_schema()
     shared.fragment_citation_schema(schema, case)
     return dict(system_prompt=contract(), user_prompt=json.dumps(dict(
@@ -295,7 +300,11 @@ def wire_normalizations(raw):
     return normalize_wire(raw)[1]
 
 
-def inspect(case, raw):
+def inspect_current(case, raw):
+    return inspect(case, raw, current=True)
+
+
+def inspect(case, raw, *, current=False):
     wire = normalize_wire(raw)[0]
     s = Reading.model_validate(wire).model_dump(mode='json')
     if 'outcome_bounds' not in wire:s.pop('outcome_bounds',None)
@@ -318,7 +327,7 @@ def inspect(case, raw):
             raise ValueError('LOCAL_INFORMATION_TARGET_SCOPE_INVALID')
     for claim,original in zip(s['information'],wire['information']):
         obs=claim['value'].get('observation');old=original['value'].get('observation')
-        if obs is not None and old is not None and 'treatment_matches_definition' not in old:
+        if not current and obs is not None and old is not None and 'treatment_matches_definition' not in old:
             obs.pop('treatment_matches_definition',None)
     for c, old in zip(s['conditions'], wire['conditions']):
         # Existing readings/certificates keep their original binding. New
@@ -343,6 +352,7 @@ def inspect(case, raw):
         elif isinstance(value, list):
             for v in value: walk(v)
     walk(s)
+    local_mean_scope.expand(s)
     # One premise can have different adoption states for different groups.
     # Retain all scope records; the planner checks coverage and conflicts for
     # each actual target, rather than overwriting records by condition name.
@@ -368,13 +378,14 @@ def fields(s):
 def audit_request(case, s):
     req = local_target_event_audit.augment(information_scope_audit.augment_request(
         shared.audit_request(case, s, field_catalog=fields(s), reading_contract=contract(),
-            reading_schema=condition_schema(Reading.model_json_schema(),CONDITION_CODES)), s),s)
+            reading_schema=record_scope.review_schema(condition_schema(Reading.model_json_schema(),CONDITION_CODES))), s),s)
     req["system_prompt"] += "\n" + REMAINING_RULE + "\nAsk any user-facing question in the language of the business question."
-    return req
+    return local_mean_scope.augment(req,s)
 
 
 def check_audit(case, s, raw, *, current=False):
     raw=deepcopy(raw)
+    coverage=raw.pop(local_mean_scope.REVIEW,None)
     if any(row['value']['operator']=='BINARY_RISK_BY_ASSIGNMENT' for row in s['information']):
         # A replay without an independent description cannot authorize this
         # operator, even if a pre-existing audit format was submitted.
@@ -382,7 +393,8 @@ def check_audit(case, s, raw, *, current=False):
             raise ValueError('BINARY_RISK_SCOPE_AUDIT_REQUIRED')
     version=raw.pop('local_target_event_version',None);events=raw.pop('local_target_events',None)
     audit=information_scope_audit.check(case,s,raw,fields(s),current=current)
-    return local_target_event_audit.check(case,s,audit,version,events,current=current)
+    checked=local_target_event_audit.check(case,s,audit,version,events,current=current)
+    return local_mean_scope.check(s,checked,coverage)
 
 
 def check_audit_current(case, s, raw):

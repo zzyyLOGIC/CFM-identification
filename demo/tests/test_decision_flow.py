@@ -95,20 +95,22 @@ def remaining_review(body):
              question='What is missing for '+field+'?') for field in reversed(list(body['gaps']))])
 
 
-def partial_case(tmp_path,monkeypatch):
+def partial_case(tmp_path,monkeypatch,*,treatment=None):
     case,base,now,tab,_,template=scenario(tmp_path,monkeypatch,('design','information'),'2/7')
     s=deepcopy(base['joint_entry']['reading'])
     c=dict(source_id='files',kind='OTHER',text='All outcomes were recorded this week.',label='weekly log')
+    if treatment and treatment.get('matches') is True:
+        c['text'] += ' The codebook defines 1 as open and 0 as closed.'
     case['sources'].append(c)
     s['information']=deepcopy(template['information'])
     info=s['information'][0]
     info['evidence']=[dict(source_id='files',quote=c['text'])]
     info['value']['observation'].update(complete_assignment_recorded=None,
-            outcomes_with_assignment=None,treatment_matches_definition=None)
+            outcomes_with_assignment=None,treatment_matches_definition=treatment)
     base['reader_selection']['source_scope']['binding']=network_source_route.binding(case)
     def provider(request,stage):
         if stage=='joint_source_read':return deepcopy(s)
-        if stage=='joint_source_audit':return audit(case,s)
+        if stage=='joint_source_audit':return audit(case,json.loads(request['user_prompt'])['fields']['coverage']['candidate'])
         assert stage in ('joint_gap_review','joint_audit_question_review')
         return remaining_review(json.loads(request['user_prompt']))
     inputs={k:base[k]for k in ('draft','draft_sha256','version','network_manifest','reader_selection')}

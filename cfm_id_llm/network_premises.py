@@ -3,18 +3,8 @@
 The reader records the source's stance. The reviewer separately names what the
 source actually covers. Agreement is necessary, never a scientific approval.
 """
-from copy import deepcopy
-from dataclasses import dataclass
-import json
-
+from .premise_basis import BasisChecks, MissingCitation as MissingCitation, Rule
 from .network_evidence import CONSISTENCY, FINITE_MEANS, PERIOD_CODE, PERIOD_RULE
-
-
-@dataclass(frozen=True)
-class Rule:
-    assertion: str
-    related_only: tuple[str, ...]
-    meaning: str
 
 
 _COMPLETE = Rule(
@@ -28,7 +18,8 @@ _COMPLETE = Rule(
     'do not establish completeness.')
 
 RULES = {
-    PERIOD_CODE: Rule('NO_CROSS_PERIOD_EFFECTS', ('PERIOD_LABEL_ONLY',), PERIOD_RULE),
+    PERIOD_CODE: Rule('NO_CROSS_PERIOD_EFFECTS', ('PERIOD_LABEL_ONLY',), PERIOD_RULE,
+                      require_source_spans=True),
     'randomization': Rule(
         'DRAW_INDEPENDENT_OF_OUTCOMES', ('DRAW_ONLY', 'OWN_PROSPECTS_ONLY'),
         'The actual full draw is independent of how the covered units would fare under '
@@ -36,7 +27,8 @@ RULES = {
         'how any unit would do suffices. Independent draws between units, their odds, '
         'or a proposed policy alone do not. Independence of each draw from just that '
         'unit’s own prospects leaves the other units and arrangements open.'),
-    'consistency': Rule('OUTCOME_UNDER_ACTUAL_PLAN', ('ASSIGNMENT_LOG_ONLY',), CONSISTENCY),
+    'consistency': Rule('OUTCOME_UNDER_ACTUAL_PLAN', ('ASSIGNMENT_LOG_ONLY',), CONSISTENCY,
+                        check_disputed_adoption=True),
     'fixed_network': Rule(
         'FIXED_BEFORE_AND_DURING', ('LINKS_OR_TIMING_ONLY',),
         'The links were in place before assignment and held fixed throughout. '
@@ -66,112 +58,13 @@ FAMILIES = frozenset(('NETWORK_LOCAL_BUNDLE', 'NETWORK_FINITE_POLICY',
                       'NETWORK_OBSERVATIONAL_POLICY', 'NETWORK_JOINT_MEANS'))
 VERSION = 'network-premises/1'
 KEY = 'network_premises'
-_OTHER = {'NOT_STATED': 'UNKNOWN', 'EXPLICITLY_DECLINED': 'NOT_ADOPTED',
-          'UNDECIDED': 'UNDECIDED', 'CONFLICT': 'CONTRADICTED'}
-
-
-class MissingCitation(ValueError):
-    """A format retry may supply evidence, not clear existing objections."""
-
-    def __init__(self, path, audit):
-        super().__init__('NETWORK_PREMISE_CITATION_REQUIRED: ' + path)
-        self.binding = audit['binding']
-        self.objections = {f['field']: deepcopy(f) for f in audit['findings']
-                           if f['verdict'] != 'MATCH'}
-
-    def retain_objections(self, replacement):
-        # The original findings have already passed the ordinary field,
-        # binding and citation checks. Check the combined response again.
-        if not self.objections or not isinstance(replacement, dict):
-            return replacement
-        if replacement.get('binding') != self.binding:
-            raise ValueError('JOINT_AUDIT_STALE')
-        if not isinstance(replacement.get('findings'), list) or not all(
-                isinstance(f, dict) and isinstance(f.get('field'), str)
-                for f in replacement['findings']):
-            raise ValueError('NETWORK_PREMISE_RETRY_FINDINGS_INVALID')
-        result = deepcopy(replacement)
-        for finding in result.get('findings', []):
-            prior = self.objections.get(finding.get('field'))
-            if prior and (finding.get('verdict') == 'MATCH' or
-                          (prior['verdict'] == 'READING_ERROR' and
-                           finding.get('verdict') == 'NEEDS_CLARIFICATION')):
-                finding.update(prior)
-        return result
-
-
-def _claims(reading):
-    if (reading.get('family') or {}).get('value') not in FAMILIES:
-        return {}
-    return {f'conditions.{i}': c for i, c in enumerate(reading['conditions'])
-            if c['code'] in RULES}
-
-
-def _choices(code):
-    rule = RULES[code]
-    return {rule.assertion: 'ADOPTED', **dict.fromkeys(rule.related_only, 'UNKNOWN'), **_OTHER}
-
-
-def augment(request, reading):
-    claims = _claims(reading)
-    if not claims:
-        return request
-    body = json.loads(request['user_prompt'])
-    schema = body['output_schema']
-    # Keys are audit field paths, not condition codes. A condition can apply
-    # differently to two populations in the very same study.
-    schema['properties'][KEY] = dict(
-        type='object', additionalProperties=False,
-        description=(
-            'Independently classify each source statement from the originals, including replies. '
-            'Use the exact scope of this field. For every MATCH except NOT_STATED, include at '
-            'least one supporting source line in the evidence of that same finding. This also '
-            'applies when the candidate is UNKNOWN and you found only a related fact. Cite '
-            'the original fact there even if another finding already cites it. '
-            'Choose the substantive assertion only if the source adopts it. A related fact '
-            'alone leaves the premise UNKNOWN. NOT_STATED covers silence. Explicit refusal, '
-            'uncertainty and conflict take precedence over related facts. Never infer adoption '
-            'from the candidate, a design parameter, a method requirement or the model answer. '
-            'A faithful UNKNOWN can MATCH. Separately check the quoted words and scope.'),
-        required=['version', *claims],
-        properties={'version': dict(type='string', const=VERSION), **{
-            path: dict(type='string', title=row['code'], enum=list(_choices(row['code'])),
-                       description=RULES[row['code']].meaning)
-            for path, row in claims.items()}})
-    schema['required'].append(KEY)
-    return dict(request, user_prompt=json.dumps(body, ensure_ascii=False))
+PREMISE_CHECKS = BasisChecks(KEY, VERSION, 'NETWORK_PREMISE', FAMILIES, RULES)
+augment = PREMISE_CHECKS.augment
 
 
 def check(reading, audit, receipt, *, current):
-    claims = _claims(reading)
-    # This new interpretation has no pre-classification legacy form.
-    if receipt is None and any(c['code']==PERIOD_CODE for c in claims.values()):
+    # The cross-period declaration has no legacy representation.
+    if (receipt is None and (reading.get('family') or {}).get('value') in FAMILIES
+            and any(c['code'] == PERIOD_CODE for c in reading['conditions'])):
         raise ValueError('PERIOD_SCOPE_AUDIT_REQUIRED')
-    if receipt is None and (not current or not claims):
-        return audit  # Previously bound audits have no extra source classification.
-    if not claims or not isinstance(receipt, dict) or receipt.get('version') != VERSION:
-        raise ValueError('NETWORK_PREMISE_AUDIT_REQUIRED')
-    if set(receipt) != {'version', *claims}:
-        raise ValueError('NETWORK_PREMISE_AUDIT_COVERAGE')
-    findings = {f['field']: f for f in audit['findings']}
-    for path, row in claims.items():
-        basis = receipt[path]
-        choices = _choices(row['code'])
-        if not isinstance(basis, str) or basis not in choices or path not in findings:
-            raise ValueError('NETWORK_PREMISE_BASIS_INVALID: ' + path)
-        finding = findings[path]
-        if finding['verdict'] != 'MATCH':
-            continue
-        # Never turn a disagreement into approval, or ask the user to resolve
-        # the model's inconsistency. The existing bounded field repair handles it.
-        if choices[basis] != row['status']:
-            finding.update(verdict='READING_ERROR', question=None, reason=(
-                f"Source basis {basis} conflicts with {row['code']}={row['status']}. "
-                "Recheck the original statement and its scope. " + RULES[row['code']].meaning))
-        elif basis != 'NOT_STATED' and not finding['evidence']:
-            raise MissingCitation(path, audit)
-        elif row['code']==PERIOD_CODE and basis=='NO_CROSS_PERIOD_EFFECTS':
-            from .source_role_repair import cites
-            if not cites(row,finding):
-                raise MissingCitation(path, audit)
-    return dict(audit, network_premises=receipt)
+    return PREMISE_CHECKS.check(reading, audit, receipt, current=current)

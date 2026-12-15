@@ -124,10 +124,12 @@ def request(case,candidate,gaps,*,reading_contract=None):
         from .local_target_event_audit import REMAINDER_RULE
         language += REMAINDER_RULE + 'Ask only about this choice unless other facts are also missing.'
     family = candidate.get('family') if isinstance(candidate, dict) else None
-    if isinstance(family, dict) and family.get('value') == 'NETWORK_LOCAL_BUNDLE':
+    if isinstance(family, dict) and family.get('value') in (
+            'NETWORK_LOCAL_BUNDLE', 'NETWORK_FINITE_POLICY', 'NETWORK_OBSERVATIONAL_POLICY'):
         from .observed_records import scoped_questions
         wire, focus = scoped_questions(candidate, wire)
         language += focus
+    if isinstance(family, dict) and family.get('value') == 'NETWORK_LOCAL_BUNDLE':
         language += (' For local means, check for outcome-to-complete-assignment links in the '
                      'original sources. When those population links are supplied, no additional '
                      'joint distribution across outcomes is required. Keep gaps in those links.')

@@ -1,6 +1,16 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {render}=require('../model-math.js');
+test('ASCII summation and parameter names are formatted only in mathematical notation',()=>{
+ const raw='Let tau = (1/8) sum_{j in G_i} [mu_j(1) - mu_j(0)]. Keep sum_sales and mu_time.';
+ const html=render(raw);
+ for(const symbol of ['τ','∑','∈','μ','−'])assert.ok(html.includes(symbol),symbol);
+ assert.match(html,/^Let /);
+ assert.match(html,/\. Keep sum_sales and mu_time\.$/);
+ assert.equal(render('The sum in the chart is positive.'),'The sum in the chart is positive.');
+ assert.equal(render('sum_{j in G'), 'sum_{j in G');
+ assert.match(render('theta = (1/6) sum_{t=0}^{5} beta_t'),/θ.*∑.*β/);
+});
 test('explicit TeX, fractions and matrix notation use actual local MathML',()=>{
  for(const raw of [String.raw`\(\frac{1}{2}\sum_i w_i\mu_i(1)\)`,
    String.raw`$$\tau=\begin{pmatrix}a&b\\c&d\end{pmatrix}$$`,

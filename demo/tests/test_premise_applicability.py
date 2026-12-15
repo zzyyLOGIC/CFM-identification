@@ -238,7 +238,13 @@ def test_iv_ate_enters_one_review_after_independent_read_and_audit():
     study['binary_coding_complete']={k:v=='1为是，0为否' for k,v in study['binary_coding'].items()}
     study['outcome_event_code']=1
     checked=reader.inspect_current(case,s)
+    idx=next(i for i,row in enumerate(checked['conditions']) if row['code']=='consistency_and_binary_outcome')
     audit=dict(binding=reader.binding(case,checked), scientific_approval=False,
+        iv_premises={'version':reader.PREMISE_CHECKS.version,
+                     f'conditions.{idx}':'BINARY_OUTCOME_UNDER_ACTUAL_VALUES'},
+        intervention_review=dict(version=reader.intervention_alignment.VERSION,
+            requested='参加',recorded='参加',record_ref='s#L2',proposed='参加',
+            relation='SAME_ACTION',link_ref=None),
         findings=[dict(field=k,verdict='MATCH',evidence=v.get('evidence',[]),
                        reason='Synthetic contract check',question=None)
                   for k,v in reader.fields(checked).items()])

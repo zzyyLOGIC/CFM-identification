@@ -80,6 +80,21 @@ def prepare(case, report, call):
 
 def diagnose_sample_stop(case, report):
     e=report['joint_entry']; infos=e['reading']['information']
+    # An unresolved choice of intervention need not hide a zero under the
+    # verified original draw. This note cannot execute either comparison.
+    s=e['reading']
+    if (s['family']['value']==FAMILY and len(s['targets'])==1 and not s['remaining']
+            and all(c['status'] not in ('NOT_ADOPTED','CONTRADICTED') for c in s['conditions'])):
+        claim=s['targets'][0]
+        if claim['value']['kind']=='CONTRAST' and claim['value']['remaining_assignment']=='UNKNOWN':
+            check_weight_table(case,claim)
+            target,_=canonical_target(claim['value'])
+            zero=checks.historical_limit(case,s,e['audit'],target,0)
+            if zero:
+                zero.update(historical_only=True)
+                question=checks.impossible_message(case,s,zero)
+                e.update(operation=FAMILY, support_check=zero, missing_fields=['targets.0'])
+                return flow.stop(report,'NEEDS_INPUT','HISTORICAL_EVENT_IMPOSSIBLE',question,[question])
     if (len(e['reading']['targets'])==1 and any(
             f['verdict']=='NEEDS_CLARIFICATION' for f in e['audit']['findings'])):
         # A request about potential outcomes cannot make an impossible arm possible.
@@ -112,7 +127,7 @@ def gaps(r):
                 instruction='分别核对采用状态、covered_nodes和安排范围all_assignments/local_scope。'
                 'ADOPTED不等于范围完整；候选已采用但范围字段漏读时，明确指出具体字段及原文依据。'
                 '原文只声明部分对象或局部安排时，不能为通过而扩为全体。')
-        if key.startswith('targets.') and key.count('.') == 1:
+        if key.startswith('targets.') and key.count('.') == 1 and e.get('parts'):
             part = e['parts'][int(key.split('.')[-1])]
             rule = part.get('comparison')
             if rule and rule['basis'] in comparison_review.AMBIGUOUS:
@@ -146,17 +161,43 @@ def _sample_only(infos):
             and not any(observed_operator(x) for x in infos))
 
 
-def _record_questions(infos, sample_only):
+def _record_questions(reading, infos, sample_only):
+    from cfm_id_llm.observed_records import measurement_question, coverage_question
     missing = {}
     if not infos:missing['information']='本次能使用哪些总体资料，覆盖哪些对象和状态？只有样本也请直接说明。'
-    if sample_only and any(x.get('observation') is not None for x in infos):
+    if not sample_only:
+        from cfm_id_llm.network_reply_dependencies import open_pairing
+        missing.update(open_pairing(reading))
+    elif any(x.get('observation') is not None for x in infos):
         for i,info in enumerate(infos):
             obs=info.get('observation') or {}
             if 'treatment_matches_definition' in obs and obs['treatment_matches_definition'] is not True:
-                missing[f'information.{i}.observation.treatment_matches_definition']='文件中的处理编码分别代表什么？请说明哪些值对应问题中的两种处理。'
-            if any(obs.get(k) is None for k in ('complete_assignment_recorded','outcomes_with_assignment','complete_outcome_recording')):
-                missing[f'information.{i}.observation']='请说明记录中是否有完整处理名单，以及所列对象的结果是否都与这轮安排一起记录；有缺测或只记录部分对象也请说明。'
+                missing[f'information.{i}.observation.treatment_matches_definition']=measurement_question(obs)
+            # The wording participates in saved follow-up bindings. Older
+            # questions must still reconstruct byte-for-byte on resume.
+            coverage=coverage_question(obs)
+            if coverage and 'treatment_record' not in obs:
+                coverage='请说明记录中是否有完整处理名单，以及所列对象的结果是否都与这轮安排一起记录；有缺测或只记录部分对象也请说明。'
+            if coverage:
+                missing[f'information.{i}.observation']=coverage
     return missing
+
+
+def _sources_for(s, i):
+    """Keep unknown scope distinct from an explicitly incompatible source."""
+    for j,c in enumerate(s['information']):
+        indices=c['value'].get('target_indices')
+        if indices is None or i in indices:
+            yield j,c
+
+
+def _scope_conflict(case, s, i):
+    claims=list(_sources_for(s,i))
+    if not claims or not all(c['value']['same_scope'] is False for _,c in claims):
+        return None
+    return ('None of the supplied sources covers this question’s population, outcome and setting. '
+            'The comparison cannot use those records.' if case.get('response_language')=='en'
+            else '这问涉及的资料与所问对象、结果或研究背景不符，无法直接用来回答这问。')
 
 
 def _source_scope_gaps(s, parts):
@@ -167,11 +208,8 @@ def _source_scope_gaps(s, parts):
             continue
         t=p['target']
         candidates=[]
-        for j,c in enumerate(s['information']):
+        for j,c in _sources_for(s,i):
             value=c['value']
-            indices=value.get('target_indices')
-            if indices is not None and i not in indices:
-                continue
             if value['operator'] in ('UNKNOWN','OTHER') or value['same_scope'] is False:
                 continue
             if (t.get('weights') and not {n for n,w in t['weights'].items() if F(w)}
@@ -206,7 +244,7 @@ def factual_gaps(s):
     """Reproduce the source fields a reply may fill, without approving a design."""
     missing = _study_questions(s)
     infos = [x['value'] for x in s['information']]
-    missing.update(_record_questions(infos, _sample_only(infos)))
+    missing.update(_record_questions(s, infos, _sample_only(infos)))
     return gaps(dict(joint_entry=dict(reading=s, reason_code='LOCAL_INPUT_REQUIRED',
                                       missing_fields=list(missing)),
                      clarification_questions=list(missing.values())))
@@ -309,6 +347,12 @@ def plan(case, r):
             part_stop('UNSUPPORTED',checks.impossible_message(case,s,impossible))
             p.update(reason_code='LOCAL_EVENT_IMPOSSIBLE',support_check=impossible)
             continue
+        conflict=_scope_conflict(case,s,i)
+        if conflict:
+            part_stop('UNSUPPORTED',conflict)
+            p.update(reason_code='TARGET_DATA_SCOPE_MISMATCH',
+                     excluded_sources=[f'information.{j}' for j,_ in _sources_for(s,i)])
+            continue
         scope_checks=[];part_pending={};required_review_codes=[]
         for k in required:
             derived=None
@@ -364,9 +408,15 @@ def plan(case, r):
     e.update(parts=parts,required_conditions=required)
     if parts and all(p.get('reason_code')=='LOCAL_EVENT_IMPOSSIBLE' for p in parts):
         return flow.stop(r,'UNSUPPORTED','LOCAL_EVENT_IMPOSSIBLE',parts[0]['message'])
+    if parts and all(p.get('reason_code')=='TARGET_DATA_SCOPE_MISMATCH' for p in parts):
+        excluded={field for p in parts for field in p['excluded_sources']}
+        e['input_diagnostics']=[dict(field=f'information.{i}',cause='INFORMATION_NOT_SUPPORTED',
+            reason=parts[0]['message'],evidence=c['evidence'],question=None)
+            for i,c in enumerate(s['information']) if f'information.{i}' in excluded]
+        return flow.stop(r,'UNSUPPORTED','TARGET_DATA_SCOPE_MISMATCH',parts[0]['message'])
     infos=[x['value'] for x in s['information']]
     sample_only = _sample_only(infos)
-    missing.update(_record_questions(infos, sample_only))
+    missing.update(_record_questions(s, infos, sample_only))
     if not sample_only:
         missing.update(_source_scope_gaps(s,parts))
     if sample_only:

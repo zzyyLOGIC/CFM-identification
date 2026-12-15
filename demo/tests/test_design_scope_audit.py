@@ -187,6 +187,31 @@ def test_independence_referent_and_punctuation(quote, expected):
     assert scope.explicit_independence([dict(quote=quote)]) is expected
 
 
+@pytest.mark.parametrize('unit, plural', [
+    ('factory', 'factories'), ('clinic', 'clinics'), ('branch', 'branches'),
+    ('service desk', 'service desks'), ('district', 'districts')])
+@pytest.mark.parametrize('event, events', [
+    ('draw', 'draws'), ('assignment', 'assignments'), ('lottery', 'lotteries'),
+    ('coin toss', 'coin tosses'), ('coin flip', 'coin flips')])
+def test_cross_unit_independence_requires_the_same_allocation_on_both_sides(unit, plural, event, events):
+    def check(text):
+        return scope.explicit_independence([dict(quote=text)])
+    left = f"Each {unit}'s {event}"
+    right = f"the other {plural}' {events}"
+    assert check(f"{left} is independent of {right}.")
+    assert check(f"Every {unit}’s {event} was independent from all other {plural}’ {events}.")
+    assert check(f"The {event} for each {unit} is independent of the {events} for all other {plural}.")
+    for wrong in (f"the other {plural}' outcomes", f"other {plural}' probabilities",
+                  f"the other providers' {events}", f"one other {unit}'s {event}",
+                  f"the other {plural}' {events} within a region"):
+        assert not check(f"{left} is independent of {wrong}.")
+    assert not check(f"{left} is not independent of {right}.")
+    assert not check(f"{left} is independent of {right}?")
+    assert not check(f"We might decide that {left} is independent of {right}.")
+    assert not check(f"Each {unit}'s revenue is independent of {right}.")
+    assert not check(f"Each score's {event} is independent of the other scores' {events}.")
+
+
 def _checked_allocation(tmp_path, statement, change=None, treatment="priority access", outcome="response time"):
     from demo.tests.test_information_scope_audit import source_audit
     case, _, table, reading = fixture(tmp_path)

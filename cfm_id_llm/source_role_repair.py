@@ -248,3 +248,43 @@ def check(reading, audit, change, votes):
                 or not cites(reading[name][int(index)], findings[path])):
             raise ValueError('ROLE_REPAIR_CLASSIFICATION_DISPUTED')
     return dict(version=VERSION, moved=change['paths'], statement_roles=votes)
+
+
+def period_question(original, objection, revised, audit, change, votes):
+    """Keep the original note when an attempted time assumption is disputed.
+
+    The named slot was empty. Only a separate, cited review of the original
+    note can ask about carryover. A disagreement cannot adopt the new slot.
+    """
+    from .network_evidence import PERIOD_CODE
+    if (len(change['paths']) != 1 or not only_statement_errors(objection)
+            or original.get('remaining') or revised.get('remaining')
+            or any(c['code'] == PERIOD_CODE for c in original.get('conditions', []))):
+        return {}
+    source, dest = next(iter(change['paths'].items()))
+    if (not source.startswith('material_notes.') or not dest.startswith('conditions.')
+            or votes != {dest: 'UNRESOLVED'} or digest(revised) != change['expected']
+            or audit.get('network_premises', {}).get(dest) not in ('NOT_STATED', 'PERIOD_LABEL_ONLY')):
+        return {}
+    old_errors = {f['field']: f for f in objection['findings'] if f['verdict'] != 'MATCH'}
+    outstanding = [f for f in audit['findings'] if f['verdict'] != 'MATCH']
+    if (set(old_errors) - {'coverage'} != {source} or len(outstanding) != 1
+            or outstanding[0]['field'] != dest or outstanding[0]['verdict'] != 'NEEDS_CLARIFICATION'
+            or not outstanding[0].get('question')):
+        return {}
+    note = original['material_notes'][int(source.split('.')[1])]
+    premise = revised['conditions'][int(dest.split('.')[1])]
+    if (premise['code'] != PERIOD_CODE or premise['status'] not in ('UNKNOWN','ADOPTED')
+            or any(premise[k] != note[k] for k in ('statement','evidence'))
+            or not cites(note, old_errors[source]) or not cites(note, outstanding[0])):
+        return {}
+    return {source: dict(candidate=note, reason_code='PERIOD_EFFECT_UNRESOLVED',
+        proposed_questions=[], instruction=(
+            'Check whether this statement actually settles whether earlier assignments '
+            'affect later outcomes. A reset of operations or a fresh draw by itself '
+            'does not establish this. If the sources already say what happens, explicitly '
+            'reject the restriction, or this is only an irrelevant time label, report '
+            'READING_OMISSION without a question. If the intended scope is genuinely '
+            'ambiguous and relevant to repeating the plan, cite the statement and ask '
+            'only about that link in the terms of this study. Do not ask for independent '
+            'outcomes, unchanged means, or confirmation of a proposed assumption.'))}

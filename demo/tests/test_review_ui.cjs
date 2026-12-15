@@ -8,6 +8,27 @@ const {test} = require('node:test');
 const app = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
 const clone = x => JSON.parse(JSON.stringify(x));
 
+test('a different recorded action shows cited text once and no empty disclosure',()=>{
+ const h=harness(fixture());
+ vm.runInContext("current={case:{response_language:'en'}}",h.context);
+ const entry={reason_code:'RECORDED_TREATMENT_DIFFERS',
+              reading:{study:{value:{treatment:'a proxy'}}},
+              message:'You asked about pickup. The file records an order.'};
+ h.context.r={joint_entry:entry};
+ const render=()=>vm.runInContext('directAnswerHTML(r,null)',h.context);
+ const quote='Counted orders < 10, no pickup log.';
+ entry.input_diagnostics=[{requested:'pickup',recorded:'order',evidence:[{quote},{quote}]}];
+ const html=render();
+ assert.match(html,/View the source text/);
+ assert.match(html,/orders &lt; 10/);
+ assert.doesNotMatch(html,/a proxy/);
+ assert.equal(html.match(/<blockquote>/g).length,1);
+ assert.equal(html.match(/You asked about pickup/g).length,1);
+ delete entry.input_diagnostics;
+ entry.intervention_alignment={requested:'pickup'};
+ assert.doesNotMatch(render(),/<details>|a proxy/);
+});
+
 test('condition comparison requires an editable model, not just a finite-mean certificate',()=>{
  const page={};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../condition-comparison.js'),'utf8'),{window:page});

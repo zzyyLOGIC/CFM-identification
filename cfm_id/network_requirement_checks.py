@@ -138,10 +138,70 @@ def impossible_local_event(case, s, audit, target, index):
     This is an assignment calculation, independent of potential outcomes.
     Use the existing analytic support engine only, with no enumeration fallback.
     """
+    return _zero_under_draw(case, s, audit, target, index, diagnostic=False)
+
+
+def historical_limit(case, s, audit, target, index):
+    """Check the *historical* draw without deciding an unresolved target rule.
+
+    Both descriptions must agree on the two events. A zero can inform the
+    question, never authorize a method, approve the target or change its law.
+    """
+    from cfm_id_llm.local_target_event_audit import VERSION, needs_rule
+    field = f'targets.{index}'
+    events = [x for x in audit.get('local_target_events', []) if x['field'] == field]
+    if (audit.get('local_target_event_version') != VERSION or len(events) != 1
+            or target['remaining_assignment'] != 'UNKNOWN' or not needs_rule(s, target)
+            or target['kind'] != 'CONTRAST'
+            or events[0].get('remaining_basis') != 'UNRESOLVED'
+            or not events[0].get('remaining_evidence') or not events[0].get('evidence')
+            or events[0].get('peer_basis') not in ('THIS_QUESTION', 'EXPLICIT_SHARED')
+            or any(target[arm][k] is None or target[arm][k] != events[0].get(arm+'_'+k)
+                   for arm in ('first','second') for k in ('own','exposure'))
+            or any(f['verdict'] != 'MATCH' and not (
+                f['field'] == field and f['verdict'] == 'NEEDS_CLARIFICATION')
+                   for f in audit['findings'])):
+        return None
+    return _zero_under_draw(case, s, audit, target, index, diagnostic=True)
+
+
+def _analytic_draw(s):
     from pfn_pipeline.network_inquiry_shadow import _make_design
     from pfn_pipeline._internal.identification.randomized_arm_family.assignment import AssignmentSpec
     from pfn_pipeline._internal.identification.randomized_arm_family.exposure import ExposureSpec
     from pfn_pipeline._internal.identification.randomized_arm_family.support import SupportEngine
+    net = native_network(s)
+    law = AssignmentSpec(_make_design(s['design']['value']))
+    if not law.has_analytic_count_law:
+        raise ValueError('LOCAL_ANALYTIC_SUPPORT_UNAVAILABLE')
+    exp = ExposureSpec(**s['exposure']['value'])
+    def support(node):
+        return SupportEngine.joint_support(network=net, assignment=law, exposure=exp, node_id=node)
+    return net, exp, support
+
+
+def attainable_cells(s, nodes):
+    """Positive-probability indices only. This says nothing about data availability."""
+    graph=s['network']['value']
+    if (s['family']['value']!='NETWORK_LOCAL_BUNDLE' or graph['complete'] is not True
+            or graph['undirected'] is not True or s['study']['value']['regime']!='EXPERIMENTAL'
+            or not nodes or len(set(nodes))!=len(nodes) or not set(nodes)<=set(graph['nodes'])):
+        raise ValueError('LOCAL_SUPPORT_SCOPE_UNVERIFIED')
+    net, _, support = _analytic_draw(s)
+    cells=[]
+    wanted=set(nodes)
+    for node in net.node_ids:
+        if node not in wanted:
+            continue
+        law=support(node)
+        if not law or any(p<0 for p in law.values()) or sum(law.values())!=1:
+            raise ValueError('INVALID_LOCAL_SUPPORT_LAW')
+        cells.extend(dict(node=node,own=a,exposure=b)
+                     for (a,b),p in sorted(law.items()) if p>0)
+    return cells
+
+
+def _zero_under_draw(case, s, audit, target, index, *, diagnostic):
     scope = audit.get('design_scope') or {}
     design = s['design']['value']
     g = s['network']['value']
@@ -151,30 +211,29 @@ def impossible_local_event(case, s, audit, target, index):
             or scope.get('basis') != 'EXPLICIT_JOINT_RULE' or not scope.get('evidence')
             or not audit.get('local_target_event_version')
             or audit.get('binding') != joint_reading.binding(case, s)
-            or target['remaining_assignment'] != 'ORIGINAL_DESIGN_CONDITIONAL'
+            or (not diagnostic and target['remaining_assignment'] != 'ORIGINAL_DESIGN_CONDITIONAL')
             or target['fixed_before_assignment'] is not True
             or target['same_outcome_and_context'] is not True
             or target['kind'] not in ('MEAN','CONTRAST')
             or bool(target['second']) != (target['kind']=='CONTRAST')):
         return None
     findings = {f['field']: f for f in audit['findings']}
-    if any(findings.get(k, {}).get('verdict')!='MATCH' for k in (
-            'family','study','network','design','exposure',f'targets.{index}','target_scope_crosscheck')):
+    field = f'targets.{index}'
+    allowed = ('MATCH','NEEDS_CLARIFICATION') if diagnostic else ('MATCH',)
+    if (findings.get(field, {}).get('verdict') not in allowed
+            or any(findings.get(k, {}).get('verdict')!='MATCH' for k in (
+                'family','study','network','design','exposure','target_scope_crosscheck'))):
         return None
-    if any(f['verdict']!='MATCH' and not k.startswith('conditions.') for k,f in findings.items()):
+    if any(f['verdict']!='MATCH' and k!=field and not k.startswith('conditions.') for k,f in findings.items()):
         return None
     try:
-        net = native_network(s)
-        law = AssignmentSpec(_make_design(design))
-        if not law.has_analytic_count_law:
-            return None
-        exp = ExposureSpec(**s['exposure']['value'])
+        net, exp, probabilities = _analytic_draw(s)
         active = _weighted(target['population'], target['weights'])
         if not active <= set(net.node_ids):
             return None
         # Missing entries in the complete analytic table have exact mass 0.
         for node in sorted(active):
-            support = SupportEngine.joint_support(network=net, assignment=law, exposure=exp, node_id=node)
+            support = probabilities(node)
             for arm in ('first','second'):
                 a = target[arm]
                 if a and not support.get((a['own'],a['exposure']),0):
@@ -191,7 +250,18 @@ def impossible_message(case, s, event):
     design = s['design']['value']
     n = event['node']
     own, peer = event['own'], event['exposure']
-    if event['grouping']=='any_treated_neighbor':
+    if event['grouping']=='strict_majority_ties_low' and peer in (0,1):
+        degree=sum(n in edge for edge in s['network']['value']['edges'])
+        minimum=degree//2+1
+        if en:
+            condition=('selected' if own else 'not selected') + (
+                f' with at least {minimum} of {degree} partners selected' if peer else
+                f' with at most {degree//2} of {degree} partners selected')
+        else:
+            condition=('自己入选' if own else '自己未入选') + (
+                f'且 {degree} 名同伴中至少 {minimum} 名入选' if peer else
+                f'且 {degree} 名同伴中至多 {degree//2} 名入选')
+    elif event['grouping']=='any_treated_neighbor':
         if en:
             condition = ('selected' if own else 'not selected') + (
                 ' with at least one neighbor selected' if peer else ' with no neighbor selected')
@@ -206,6 +276,11 @@ def impossible_message(case, s, event):
         m=design['m']
         rule = (f"The draw selects exactly {m} of {len(s['network']['value']['nodes'])}. "
                 if en else f"每轮在 {len(s['network']['value']['nodes'])} 个对象中恰好抽取 {m} 个。")
+    if event.get('historical_only'):
+        return rule + (f'For {n}, the original draw cannot produce this combination: {condition}. '
+                       'Did you intend a different allocation rule? If so, how should it work?'
+                       if en else f'原来的抽签无法让 {n} 同时满足“{condition}”。'
+                       '你想研究另一种分配办法吗？如果是，请说明怎样分配。')
     return rule + (f'For {n}, this event has zero probability under the stated draw ({condition}). '
         'The requested conditional average is undefined. No units were dropped.' if en else
         f'按该规则，{n} 不可能出现“{condition}”的情况。对应的条件平均值没有定义。已保留原评价名单。')

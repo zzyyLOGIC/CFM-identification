@@ -9,6 +9,17 @@ from cfm_id_llm import local_bundle_reading as reader, source_field_repair as re
 from demo.tests.test_local_bundle_entry import fixture
 
 
+@pytest.mark.parametrize('key', ['status', 'code', 'record_scope'])
+def test_condition_patch_never_peels_a_guard_on_the_requested_field(tmp_path, key):
+    case, _, _, _ = fixture(tmp_path)
+    schema = json.loads(reader.request(case)['user_prompt'])['output_schema']
+    with pytest.raises(KeyError):
+        repair._schema(schema, ['conditions', '0', key])
+    schema['$defs']['ScopedCondition']['allOf'].append({'$ref':'#/$defs/Other'})
+    with pytest.raises(KeyError):
+        repair._schema(schema, ['conditions', '0', 'all_assignments'])
+
+
 def pending(tmp_path, code):
     case, _, table, source = fixture(tmp_path)
     source['conditions'] = [row for row in source['conditions'] if row['code'] != code]

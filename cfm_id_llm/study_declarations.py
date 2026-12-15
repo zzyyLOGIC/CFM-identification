@@ -90,7 +90,7 @@ def check_omissions(case, reading, audit):
     A full-scope opt-in can expose a missed source line. It cannot resolve a
     refusal, choose between scopes, or establish a compound or model-specific claim.
     """
-    from .network_premises import FAMILIES, KEY, RULES
+    from .network_premises import FAMILIES, KEY, RULES, PREMISE_CHECKS
     family = (reading.get('family') or {}).get('value')
     lines = _applicable_lines(case, reading)
     if not lines:
@@ -126,7 +126,7 @@ def check_omissions(case, reading, audit):
         if not finding or finding['verdict'] != 'MATCH':
             continue
         if family in FAMILIES:
-            basis = (audit.get(KEY) or {}).get(path)
+            basis = PREMISE_CHECKS.basis(row, (audit.get(KEY) or {}).get(path), finding)
             if basis not in ('NOT_STATED', *RULES[code].related_only):
                 continue
         # Retain all original citations. The bound catalog supplies these two

@@ -78,12 +78,27 @@ def gap_request(case, source_reader, candidate, findings):
     return request(case,source_reader,candidate,omissions,from_gap=True) if omissions else None
 
 
+def _separate_guard(rule, field):
+    """Can this inline object rule refer only to *other* fields?
+
+    A condition can control which status is writable without changing its
+    scope. Never peel a guard on the requested value or an unknown constraint.
+    """
+    if not isinstance(rule, dict) or set(rule) - {
+            'properties', 'required', 'description', 'if', 'then', 'else', 'not'}:
+        return False
+    if field in rule.get('properties', {}) or field in rule.get('required', ()):
+        return False
+    return all(_separate_guard(rule[key], field)
+               for key in ('if', 'then', 'else', 'not') if key in rule)
+
+
 def _schema(schema, parts):
     """Locate an existing field through nullable/variant schemas, not by guess.
 
     Preserve all possible leaf schemas; the ordinary full reader validation
     still checks the containing discriminator, scope and cross-field rules.
-    This never creates a field absent from the actual candidate.
+    A reader can explicitly include an optional companion claim in the plan.
     """
     def descend(node, remaining):
         if not remaining:return deepcopy(node)
@@ -93,6 +108,9 @@ def _schema(schema, parts):
         # pick an arbitrary branch of a more complex intersection.
         if 'allOf' in node:
             parts=node['allOf']
+            if (remaining[0] in node.get('properties', {}) and parts
+                    and all(_separate_guard(rule, remaining[0]) for rule in parts)):
+                return descend(node['properties'][remaining[0]], remaining[1:])
             if (len(parts)!=2 or set(parts[0])!={'$ref'}
                     or set(parts[1])!={'properties'}
                     or set(parts[1]['properties'])!={'code'} or remaining[0]=='code'):
@@ -241,6 +259,16 @@ def request(case, source_reader, candidate, findings, *, reading=None, audit=Non
     if not paths or len(paths)>8 or 'family' in paths:return None
     original=source_reader.request(case,findings);body=json.loads(original['user_prompt'])
     schema=body['output_schema']
+    # Only the source contract (never the model or the verdict text) can name
+    # an empty, optional citation needed to explain the disputed field.
+    dependencies = getattr(source_reader, 'repair_dependencies', None)
+    if dependencies:
+        for key in dependencies(candidate, paths):
+            if (key in schema['properties'] and key not in schema.get('required', ())
+                    and candidate.get(key) is None and key not in paths):
+                paths.append(key)
+        paths.sort()
+        if len(paths)>8:return None
     try:properties={p:_schema(schema,p.split('.')) for p in paths}
     except (KeyError,TypeError):return None
     # An item-only repair loses descriptions on the enclosing array. Keep
@@ -291,14 +319,18 @@ def apply(plan, response):
         return result
     # A legacy provider may return a full candidate. Accept it only when the
     # exact same bounded update could reconstruct it; never accept extra edits.
+    expected=set(plan['paths'])
     if 'binding' not in response and set(response)==set(plan['candidate']):
-        updates={p:deepcopy(_get(response,p.split('.'))) for p in plan['paths']}
+        # An omitted optional companion may remain absent on a no-op. Never
+        # accept an implicit deletion of a field present in the original.
+        expected={p for p in expected if '.' in p or p in response}
+        updates={p:deepcopy(_get(response,p.split('.'))) for p in expected}
         full=response
     else:
         if set(response)!= {'binding','updates'} or response['binding']!=plan['binding']:
             raise ValueError('FIELD_REPAIR_BINDING_REQUIRED')
         updates=response['updates'];full=None
-    if not isinstance(updates,dict) or set(updates)!=set(plan['paths']):raise ValueError('FIELD_REPAIR_PATHS_CHANGED')
+    if not isinstance(updates,dict) or set(updates)!=expected:raise ValueError('FIELD_REPAIR_PATHS_CHANGED')
     result=deepcopy(plan['candidate'])
     for path,value in updates.items():
         parts=path.split('.');parent=_get(result,parts[:-1]);key=parts[-1]

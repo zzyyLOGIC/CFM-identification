@@ -13,7 +13,7 @@ from pydantic import Field
 from . import iv_source_reading as iv, joint_reading as graph
 from .compact_study import digest
 from .joint_reading import Strict
-from . import source_revision, clarification_gaps
+from . import source_revision, clarification_gaps, record_scope
 from .source_revision import check_revision, split_replies
 
 VERSION = 'outcome-coding/2'
@@ -219,7 +219,7 @@ def _request(case, source, question, gap, binding):
             previous_gap=gap, output_schema=schema), ensure_ascii=False))
 
 
-def _audit_request(request, source, gap, *, partial=False):
+def _audit_request(request, source, gap, *, partial=False, dependent=()):
     body = json.loads(request['user_prompt'])
     schema = body['output_schema']
     schema['properties']['coding_check'] = (ReplyDelta if partial else CodeCheck).model_json_schema()
@@ -237,9 +237,17 @@ def _audit_request(request, source, gap, *, partial=False):
                 'If unsure, report uncertainty. Assess overall coverage separately in target_data_scope '
                 'and remaining_gap_review. A pending question grants no permission to proceed. ')
     else:
-        rule = ('Mark outcome_coding_only true only if the previous gap concerns this coding alone, '
+        rule = ('For outcome_coding_only assess what the reply changes. Record disagreements '
+                'about earlier claims in findings, even when the reply only adds a code. '
+                'Mark outcome_coding_only true only if the previous gap concerns this coding alone, '
                 'both meanings are explicit and apply to the same population, no other information '
                 'was added or changed, and NO premise, restriction or conflict was lost. Otherwise mark false. ')
+    if dependent:
+        body['recheck_record_fields'] = list(dependent)
+        rule += ('For each recheck_record_fields item, separately verify the outcome domain '
+                 'and whether the original sources link the result to the actual actions. '
+                 'Cite the reply and the original lines supporting each reference in findings. '
+                 'A coding key alone supplies no evidence about that link. ')
     return dict(request, user_prompt=json.dumps(body, ensure_ascii=False),
                 system_prompt=request['system_prompt'] + '\nIndependently audit ALL current fields using '
                 'the full original sources and reply. Additionally return coding_check. Identify the '
@@ -270,7 +278,7 @@ def _history(text, reply):
     return f'补答前的记录：{text}\n本次补充的结果编码：{reply}'
 
 
-def _apply(operation, prior, source, code, *, replay_legacy_identity=False):
+def _apply(operation, prior, source, code, *, replay_legacy_identity=False, project_domain=True):
     _check_quotes(code, source)
     updated = deepcopy(prior)
     allowed = {('material_notes',)}
@@ -330,7 +338,16 @@ def _apply(operation, prior, source, code, *, replay_legacy_identity=False):
             updated['material_notes'].append(dict(kind='DATA_DESCRIPTION',
                 statement='原问题：' + old['statement'] + ' 补充说明：' + source['text'],
                 evidence=old['evidence'] + [citation]))
-    return updated, check_revision(prior, updated, allowed)
+    # First enforce the protected-field boundary. Derived facts can only be
+    # obtained by reapplying the same projection here and on receipt replay.
+    changes = check_revision(prior, updated, allowed)
+    if operation == IV and project_domain and not replay_legacy_identity:
+        changes += record_scope.project_binary_reply(updated, citation)
+    return updated, changes
+
+
+def _derived_paths(changes):
+    return ['.'.join(map(str, c['path'])) for c in changes if c['path'][0] == 'conditions']
 
 
 def reconstruct_changes(prior, revised, replies, receipt):
@@ -341,12 +358,27 @@ def reconstruct_changes(prior, revised, replies, receipt):
     code = model.model_validate(receipt['reading'], strict=True)
     _require(code.reply_source_id == replies[0]['source_id'])
     legacy = operation == IV and 'outcome_event_code' not in revised['study']['value']
-    rebuilt, changes = _apply(operation, prior, replies[0], code, replay_legacy_identity=legacy)
+    rebuilt, changes = _apply(operation, prior, replies[0], code, replay_legacy_identity=legacy,
+                              project_domain='dependent_fields' in receipt)
+    _require(_derived_paths(changes) == receipt.get('dependent_fields', []))
     _require(digest(rebuilt) == digest(revised))
     return changes
 
 
-def _check_audit(operation, audit, check, code, reading):
+def _cited_codes(code, citations):
+    """Only count audited spans from the actual reply, including line references."""
+    line = re.compile(re.escape(code.reply_source_id) + r'#L[1-9][0-9]*')
+    labels = {}
+    for item in citations:
+        sid = item['source_id']
+        if sid == code.reply_source_id or line.fullmatch(sid):
+            for digit, span in enumerate((code.zero_quote, code.one_quote)):
+                if span in item['quote']:
+                    labels.setdefault(sid, set()).add(digit)
+    return labels
+
+
+def _check_audit(operation, audit, check, code, reading, dependent=()):
     if isinstance(check, ReplyDelta):
         _require(operation == DAG and check.outcome_mapping == 'BOTH_EXPLICIT_SAME_VARIABLE'
                  and check.scope_in_reply == 'NO_SCOPE_INFORMATION' and check.other_changes == 'NONE')
@@ -362,14 +394,53 @@ def _check_audit(operation, audit, check, code, reading):
         fields += ('dag_target',)
     findings = {f['field']: f for f in audit['findings']}
     _require(all(f['verdict'] == 'MATCH' for f in findings.values()))
-    for field in fields:
-        _require(any(c['source_id'] in (code.reply_source_id, code.reply_source_id + '#L1')
-                     for c in findings[field]['evidence']))
+    for field in dependent:
+        _require(operation == IV and field.startswith('conditions.'))
+        row = reading['conditions'][int(field.split('.')[1])]
+        actual = row['record_scope']
+        reviewed = audit[iv.PREMISE_CHECKS.key][field]
+        refs = {e['source_id'] for e in findings[field]['evidence']}
+        _require(row['code'] == record_scope.IV and actual['binary_outcome'] is True
+                 and isinstance(reviewed, dict) and reviewed.get('binary_outcome') is True
+                 and (not actual['link_ref'] or actual['link_ref'] in refs)
+                 and reviewed.get('outcome_ref') in refs
+                 and (reviewed['outcome_ref'] == actual['outcome_ref']
+                      or reviewed['outcome_ref'] in _cited_codes(code, findings[field]['evidence']))
+                 and dict(reviewed, outcome_ref=actual['outcome_ref']) == actual)
+    for field in (*fields, *dependent):
+        refs = findings[field]['evidence']
+        if dependent:
+            # Both meanings are required for a projected binary domain. The
+            # first line alone may only explain one of the two codes.
+            labels = _cited_codes(code, refs)
+            _require(set().union(*labels.values()) == {0, 1})
+        else:
+            _require(any(c['source_id'] in (code.reply_source_id, code.reply_source_id + '#L1')
+                         for c in refs))
 
 
 def _evidence_digest(case, report):
     entry = report['joint_entry']
     return digest([case, report['draft'], entry['reading'], entry['audit']])
+
+
+def _premise_dispute(checked, check):
+    """A pure code change has no authority to rewrite a previous premise.
+
+    Block both directions of a change, including a reviewer now promoting
+    an unresolved action log to a scientific assertion. A reply with other
+    substantive information still goes through ordinary source intake.
+    """
+    if not isinstance(check, CodeCheck) or not check.outcome_coding_only:
+        return []
+    # The domain projection is deterministic. A disagreement over it or
+    # the original record link is still a veto, not a reason to reroll.
+    objections = [f for f in checked['findings'] if f['verdict'] != 'MATCH']
+    if any(f['verdict'] != 'READING_ERROR' or
+           (f['field'] != 'coverage' and not f['field'].startswith('conditions.'))
+           for f in objections):
+        return []
+    return [f['field'] for f in objections if f['field'] != 'coverage']
 
 
 def validate(case, report):
@@ -391,7 +462,8 @@ def validate(case, report):
                  and code.binding == receipt['binding'] and digest(report['draft']) == report['draft_sha256'])
         _check_quotes(code, case['sources'][-1])
         entry = report['joint_entry']
-        _check_audit(receipt['previous_operation'], entry['audit'], check, code, entry['reading'])
+        _check_audit(receipt['previous_operation'], entry['audit'], check, code, entry['reading'],
+                     receipt.get('dependent_fields', ()))
         if receipt['previous_operation'] == IV:
             study = entry['reading']['study']['value']
             _require(entry['operation'] == IV and study.get('outcome_event_code', 1) == int(code.event_code)
@@ -420,7 +492,10 @@ def resume(case, context, seed, call):
         legacy = operation == IV and 'outcome_event_code' not in seed['reading']['study']['value']
         inspect_prior = reader.inspect if legacy else getattr(reader, 'inspect_current', reader.inspect)
         prior = inspect_prior(prior_case, seed['reading'])
-        previous_audit = getattr(reader, 'check_audit_current', reader.check_audit)(prior_case, prior, seed['audit'])
+        # The saved IV review may predate the outcome basis. Replay its original
+        # checks. The revised reading below always needs a fresh, current audit.
+        verify_prior = reader.check_audit if operation == IV else reader.check_audit_current
+        previous_audit = verify_prior(prior_case, prior, seed['audit'])
         _require(all(f['verdict'] == 'MATCH' for f in previous_audit['findings'])
                  and reader.binding(prior_case, prior) == context['previous_reading_binding'])
         gap = _single_gap(operation, prior)
@@ -440,16 +515,44 @@ def resume(case, context, seed, call):
             case, code.reply_source_id, [source['source_id']])})
         _require(code.binding == binding)
         updated, changes = _apply(operation, prior, source, code)
+        dependent = _derived_paths(changes)
         pending = clarification_gaps.RemainingGaps(case, updated, other) if other else None
     except (_ReadAll, ValueError, TypeError, KeyError):
         return None
 
+    disputed = None
+    protected = None
+
     def check_response(audit):
+        nonlocal disputed, protected
         check_type = ReplyDelta if pending is not None else CodeCheck
         check = check_type.model_validate(audit.pop('coding_check'), strict=True)
         check = check.model_copy(update={'reply_source_id':source_revision.reply_owner(
             case, check.reply_source_id, [source['source_id']])})
-        _check_audit(operation, audit, check, code, updated)
+        if (isinstance(check, CodeCheck) and check.event_code == code.event_code and check.reason.strip()
+                and (operation == DAG or iv.PREMISE_CHECKS.key in audit)):
+            # A correctly transcribed code cannot settle an objection to an
+            # earlier premise. Validate the entire adverse audit before using
+            # it as a stop. This path never creates a coding-update receipt.
+            checked = reader.check_audit_current(case, updated, audit)
+            if operation == IV:
+                # An outcome-code-only answer cannot redefine the treatment.
+                from . import intervention_alignment as actions
+                before = actions.compare(prior_case, prior, previous_audit)
+                after = actions.compare(case, updated, checked)
+                if before and (not after or before['status'] != 'ALIGNED'
+                               or after['status'] != 'ALIGNED'
+                               or before['calculation'] != after['calculation']
+                               or previous_audit[actions.KEY]['link_ref'] != checked[actions.KEY]['link_ref']):
+                    raise _ReadAll()
+            if operation == IV and iv.PREMISE_CHECKS.disputed_adoption(updated, checked):
+                disputed = (checked, check)
+                raise _ReadAll()
+            paths = _premise_dispute(checked, check)
+            if paths:
+                protected = (checked, check, paths)
+                raise _ReadAll()
+        _check_audit(operation, audit, check, code, updated, dependent)
         return check
 
     base = source_revision.base_report(case, seed, version='direct-verification/25')
@@ -458,7 +561,8 @@ def resume(case, context, seed, call):
         report, check = source_revision.audited_update(
             case, updated, call, pending=pending, audit_stage='joint_code_audit',
             prepare=lambda bounded: workflow.prepare(case, base, bounded, audited_prior=prior),
-            audit_request=lambda request: _audit_request(request, source, gap, partial=pending is not None),
+            audit_request=lambda request: _audit_request(request, source, gap,
+                partial=pending is not None, dependent=dependent),
             check_response=check_response)
         if pending is not None:
             scope = report['joint_entry']['audit']['target_data_scope']
@@ -475,6 +579,8 @@ def resume(case, context, seed, call):
             previous_reading_binding=context['previous_reading_binding'], outcome=gap['outcome'],
             reading=code.model_dump(), check=check.model_dump(), evidence_digest=_evidence_digest(case, report))
         receipt = report['coding_update']
+        if dependent:
+            receipt['dependent_fields'] = dependent
         receipt['audit_binding'] = digest([binding, receipt['reading'], receipt['check'], receipt['evidence_digest']])
         try:
             source_revision.record(case, report, context, changes, 'coding_update',
@@ -484,4 +590,22 @@ def resume(case, context, seed, call):
             return None
         return report
     except _ReadAll:
+        if protected is not None:
+            audit, check, paths = protected
+            held = joint_natural_entry.base(base, case, updated, audit)
+            held['joint_entry'].update(disputed_premises=paths,
+                unapproved_coding_check=check.model_dump(),
+                attempts=[dict(reading=updated, audit=audit)],
+                failure_details=[dict(kind='MODEL_SOURCE_MISMATCH',field=f['field'],reason=f['reason'])
+                                 for f in audit['findings'] if f['verdict']!='MATCH'])
+            return joint_natural_entry.stop(held, 'READING_RECHECK_REQUIRED','SOURCE_AUDIT_FAILED',
+                'The code is clear, but the review disputed an earlier condition. No result was issued.'
+                if case.get('response_language')=='en' else
+                '编码已说明，复核对原研究条件仍有分歧，尚未计算。')
+        if disputed is not None:
+            audit, check = disputed
+            held = joint_natural_entry.disputed_premise_stop(case, base, call, iv, updated, audit)
+            if held is not None:
+                held['joint_entry']['unapproved_coding_check'] = check.model_dump()
+                return held
         return None

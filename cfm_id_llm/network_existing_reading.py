@@ -5,13 +5,14 @@ from typing import Literal
 from pydantic import Field,StrictInt,field_validator
 from . import joint_reading as shared
 from .joint_reading import Strict,Claim,Network,Exposure,Design,Condition,MaterialNote
-from .information_semantics import GUIDANCE as INFORMATION_SCOPE_GUIDANCE, SINGLE_POLICY_SOURCE
-from . import information_scope_audit, network_evidence
+from .information_semantics import (GUIDANCE as INFORMATION_SCOPE_GUIDANCE, SINGLE_POLICY_SOURCE,
+                                    population_means, separate_records)
+from . import information_scope_audit, network_evidence, record_scope
 from . import whole_assignment_audit
 from .observed_records import MEASUREMENT_GUIDANCE, SampleObservation, ACTION_MEANING, RecordedAction
 from .source_interpretation import condition_schema
 from . import source_roles
-from .target_data_scope import rule_for
+from . import target_data_scope
 
 CONDITION_CODES=('consistency','fixed_network','finite_means','randomization',
     'full_vector_exchangeability','mean_sufficiency','first_stage_exclusion',
@@ -71,7 +72,7 @@ class Study(Strict):
     outcome: str = Field(description='原文中的结果含义、单位、编码及已给出的好坏方向；不因方向更有利就倒置目标两端。')
     outcome_unit: str | None = Field(default=None, description='目标结果的计量单位，沿用原文。明确二元指标可写0/1，未知留null。')
     outcome_kind: Literal['binary','continuous','count','unknown'] = Field(description=
-        'binary为明确0/1结果，count为次数。continuous沿用原生合同名称，表示按原数值尺度处理的实值结果，'
+        'binary为明确0/1结果或已直接给出概率的目标事件指示量，count为次数。continuous沿用原生合同名称，表示按原数值尺度处理的实值结果，'
         '也可包含数值评分；不声明概率分布有密度或无离散取值。结果含义、单位和已知编码必须在outcome保留，'
         '不能把无数值定义的类别自行编码。数值尺度也未说明时填unknown。此字段不提供均值存在许可。')
     period: str = Field(description='结果的评价期；处理实施时间另写在treatment，背景另写在fixed_background。不要把多个时间用途串成一个评价期。范围明确适用于本期时，在相应period字段复用此表达；不同期或未知仍如实保留。')
@@ -91,8 +92,8 @@ DrawRule = Claim[Literal['PRESPECIFIED_RANDOM','RESPONSIVE','UNRESOLVED']]
 
 class Target(Strict):
     description: str = Field(description=(
-        'State what each policy sets. If only allocations change, explicitly state that '
-        'subsequent responses follow naturally. Cite any shared response definition for '
+        'State what each policy sets. Record any explicit changes beyond assignment, '
+        'including required responses. Cite any shared response definition for '
         'identical allocations in the same scope. Retain all distinct '
         'restrictions on responses, mechanisms, and populations in their own fields.'))
     quantity: Literal['MEAN','DIFFERENCE','OTHER','UNKNOWN']
@@ -148,7 +149,8 @@ class Information(Strict):
     assignment_cells: list[dict[str,StrictInt]] = Field(description='实验的ASSIGNMENT_NODE_MEANS所覆盖的完整安排。观察性算子的覆盖已随assignment_masses逐行记录，本字段留空。')
     assignment_masses: list[Mass]
     signature_cells: list[SignatureCell] = Field(default_factory=list,description='仅NODE_SIGNATURE_MEANS使用：原资料覆盖的对象、本人0/1和同伴状态格子，不从希望计算的目标倒填。')
-    same_scope: bool | None = Field(description=rule_for('same_scope') + (
+    scope_dimensions: target_data_scope.Dimensions | None = None
+    same_scope: bool | None = Field(description=target_data_scope.rule_for('same_scope') + (
         ' A policy may change the allocation while keeping the same study scope. '
         'When a separate forecast period or setting is requested, check whether the '
         'model or data cover it. Exact numbers alone do not establish that link.'))
@@ -194,7 +196,11 @@ class Reading(Strict):
     mean_sufficiency_scope: Claim[SufficiencyScope] | None = None
     target: Claim[Target]
     information: Claim[Information]
-    conditions: list[Condition]
+    reported_event: Claim[str] | None = Field(default=None, description=(
+        'Only for a directly reported population probability of the requested event. '
+        'Copy the event phrase verbatim from the source defining the probabilities and '
+        'cite it. Leave null for coded rows, sample rates, unspecified events or other means.'))
+    conditions: list[record_scope.RecordCondition]
     remaining: list[Condition] = Field(description=(
         'Additional scientific restrictions not already expressed. Do not duplicate the '
         'scope of the proposed change already in target.description and draw_rule. '
@@ -213,14 +219,65 @@ def contract():
     skill = files('cfm_id_llm').joinpath('resources/network_existing/SKILL.md').read_text('utf8')
     return '\n'.join((skill, INFORMATION_SCOPE_GUIDANCE, shared.SOURCE_INTERPRETATION, MEASUREMENT_GUIDANCE,
         network_evidence.CONSISTENCY, source_roles.optional_rules(REPAIR_CONDITION_SLOTS),
-        ROLE_CONTEXT, SINGLE_POLICY_SOURCE,
+        ROLE_CONTEXT, SINGLE_POLICY_SOURCE, EVENT_RULE,
         'A supplied mean table indexed by full allocations remains ASSIGNMENT_NODE_MEANS '
         'when outcomes elsewhere are bounded. Verify complete_bounded_model against '
         'its own scope declaration as specified in the conditions field.'))
 
 
+EVENT_RULE = """Distinguish a directly supplied probability from a coded outcome column.
+If the source gives the exact chance of the requested event by assignment, use
+reported_event with a literal phrase from that statement. Keep probabilities on
+the 0 to 1 scale. The program represents the event by its indicator. Its mean
+is the event probability, even if there is no row-level codebook. Never claim
+that the data file used 1 for the event, or infer a probability from a number
+in [0,1]. Check event, direction, population, period and units independently.
+A question asking for a chance, placement codes or observed proportions alone
+do not establish this source. If the event must be reconstructed from coded
+observations, verify their mapping. Do not fill missing codes."""
+
+
+def _can_describe_event(info, study):
+    return (population_means(info) and not info.get('observation')
+            and info.get('operator') in ('ASSIGNMENT_NODE_MEANS', 'NODE_SIGNATURE_MEANS',
+                                         'OBSERVATIONAL_ASSIGNMENT_NODE_CONDITIONAL_MEANS')
+            and study.get('outcome_kind') in ('unknown', 'binary'))
+
+
+def repair_dependencies(candidate, paths):
+    """An optional citation is part of the outcome representation, never a new data source."""
+    if (candidate.get('reported_event') is None
+            and set(paths).intersection(('study', 'outcome_bounds'))
+            and _can_describe_event((candidate.get('information') or {}).get('value') or {},
+                                    (candidate.get('study') or {}).get('value') or {})):
+        return ('reported_event',)
+    return ()
+
+
+def _bind_reported_event(case, s):
+    event = s.get('reported_event')
+    if event is None:
+        s.pop('reported_event', None)
+        return
+    info = s['information']['value']
+    study = s['study']['value']
+    label = event['value']
+    shared.check_citations(event['evidence'], shared.sources(case))
+    if not label.strip() or not any(label in item['quote'] for item in event['evidence']):
+        raise ValueError('REPORTED_EVENT_SOURCE_PHRASE_REQUIRED')
+    if not _can_describe_event(info, study) or not study['outcome'].strip():
+        raise ValueError('REPORTED_EVENT_REQUIRES_DIRECT_PROBABILITY_MEANS')
+    # Only the mathematical outcome changes representation. Do not convert
+    # a column, invent a codebook, reverse a probability or supply any means.
+    # Scope, mean coverage and domain are checked again by the existing plan.
+    study['outcome_kind'] = 'binary'
+
+
 def request(case,feedback=None):
     schema=condition_schema(Reading.model_json_schema(),CONDITION_CODES)
+    target_data_scope.request_dimensions(schema,policy=True)
+    separate_records(schema)
+    record_scope.wire_schema(schema, record_scope.NETWORK)
     target=schema['$defs']['Target']
     target['properties'].pop('relative_weights')
     target['properties']['weight_basis']=dict(type='string',enum=['NORMALIZED','PROPORTIONAL_AVERAGE'],
@@ -233,7 +290,12 @@ def request(case,feedback=None):
         reading_feedback_not_evidence=feedback),ensure_ascii=False))
 
 
-def inspect(case,raw):
+def inspect_current(case, raw):
+    return inspect(case, raw, current=True)
+
+
+def inspect(case,raw,*,current=False):
+    raw,_=target_data_scope.project(raw,policy=True)
     # The wire form has a basis and one map. Persist both maps for independent
     # source review and replay, while older normalized targets keep their digest.
     claim=raw.get('target') if isinstance(raw,dict) else None
@@ -248,6 +310,8 @@ def inspect(case,raw):
         if calculation:normalized['relative_weights']=calculation['source_weights']
         raw=dict(raw,target=dict(raw['target'],value=normalized))
     s=Reading.model_validate(raw).model_dump(mode='json')
+    if s['information']['value']['scope_dimensions'] is None:
+        s['information']['value'].pop('scope_dimensions')
     target=s['target']['value']
     if target['relative_weights'] is None:
         target.pop('relative_weights')
@@ -266,7 +330,7 @@ def inspect(case,raw):
     if 'signature_cells' not in raw['information']['value']:s['information']['value'].pop('signature_cells',None)
     if 'observation' not in raw['information']['value']:s['information']['value'].pop('observation',None)
     obs=s['information']['value'].get('observation');old=raw['information']['value'].get('observation')
-    if obs is not None and old is not None and 'treatment_matches_definition' not in old:
+    if not current and obs is not None and old is not None and 'treatment_matches_definition' not in old:
         obs.pop('treatment_matches_definition',None)
     for key in ('reference_components','draw_rule','reference_draw_rule','responsive_shares'):
         if key not in raw['target']['value']:s['target']['value'].pop(key,None)
@@ -286,6 +350,7 @@ def inspect(case,raw):
         elif isinstance(value,list):
             for v in value:walk(v)
     walk(s)
+    _bind_reported_event(case, s)
     codes=[x['code'] for x in s['conditions']]
     if len(codes)!=len(set(codes)):raise ValueError('DUPLICATE_SCIENTIFIC_CONDITION')
     return s
@@ -293,6 +358,12 @@ def inspect(case,raw):
 
 def fields(s):
     out={k:v for k,v in s.items() if isinstance(v,dict)}
+    if s.get('reported_event'):
+        out['reported_event'] = dict(s['reported_event'], check=(
+            'Verify that the source supplies probabilities of this exact target event '
+            'directly. Reject a different event, units, reference population, mere '
+            'codebook, sample rate or unexplained column. The binary indicator is an '
+            'analytical definition. It makes no assertion about individual records.'))
     for index, conversion in enumerate(s.get('outcome_unit_conversions', [])):
         out[f'outcome_unit_conversions.{index}'] = conversion
     for index, row in enumerate(s.get('researcher_supplied_outcome_bounds', [])):
@@ -306,6 +377,14 @@ def fields(s):
     out['target_scope_crosscheck']=dict(target=s['target'],study=s['study'],evidence=s['target']['evidence'],
         check='Verify what changes and what remains fixed. Flag a duplicate policy definition '
               'misclassified as a separate scientific constraint, as well as any omitted constraint.')
+    target=s['target']['value']
+    if target['quantity'] in ('MEAN','DIFFERENCE') and target['components']:
+        # This describes the mathematical input, not a fact about the study.
+        out['target_scope_crosscheck']['operator_definition']=(
+            'The assignment components set treatment allocations. Outcomes are evaluated '
+            'under those allocations, not fixed by them. Check this interpretation against '
+            'the cited study. Reject omitted changes to responses, timing, versions or '
+            'other interventions. A description need not restate the operator definition.')
     if 'relative_weights' in s['target']['value']:
         out['target_scope_crosscheck']['check']+=(
             ' Independently verify that the source requests a proportional average with these '
@@ -334,7 +413,7 @@ def fields(s):
 def audit_request(case,s):
     request = information_scope_audit.augment_request(
         shared.audit_request(case,s,field_catalog=fields(s),reading_contract=contract(),
-            reading_schema=condition_schema(Reading.model_json_schema(),CONDITION_CODES)),s)
+            reading_schema=record_scope.review_schema(condition_schema(Reading.model_json_schema(),CONDITION_CODES))),s)
     return whole_assignment_audit.augment(request, s)
 
 

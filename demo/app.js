@@ -704,12 +704,14 @@ function comparisonSummary(detail) {
 function directAnswerHTML(report,receipt){
  if(report.joint_entry?.reason_code==='RECORDED_TREATMENT_DIFFERS'){
   const e=report.joint_entry, en=current?.case?.response_language==='en';
-  const evidence=[...new Set((e.input_diagnostics?.[0]?.evidence||[]).map(x=>x.quote))];
-  const treatment=e.reading?.study?.value?.treatment;
+  const issue=e.input_diagnostics?.[0]||{};
+  const evidence=[...new Set((issue.evidence||[]).map(x=>x.quote).filter(Boolean))];
+  const treatment=issue.requested||e.intervention_alignment?.requested||e.reading?.study?.value?.treatment;
+  const showTreatment=typeof treatment==='string' && !e.message?.includes(treatment);
   return '<section><h3>'+(en?'The records do not measure the requested treatment':'文件没有记录问题所问的处理')+'</h3>'+
-   (typeof treatment==='string'?'<p><b>'+(en?'Requested treatment':'所问处理')+'</b> · '+esc(treatment)+'</p>':'')+
-   '<p>'+esc(e.message)+'</p><details><summary>'+(en?'View the source text':'查看相关原文')+'</summary>'+
-   evidence.map(q=>'<blockquote>'+esc(q)+'</blockquote>').join('')+'</details></section>';
+   (showTreatment?'<p><b>'+(en?'Requested treatment':'所问处理')+'</b> · '+esc(treatment)+'</p>':'')+
+   '<p>'+esc(e.message)+'</p>'+(evidence.length?'<details><summary>'+(en?'View the source text':'查看相关原文')+'</summary>'+
+   evidence.map(q=>'<blockquote>'+esc(q)+'</blockquote>').join('')+'</details>':'')+'</section>';
  }
  if(report.joint_entry?.operation==='NETWORK_LOCAL_BUNDLE'){
   const e=report.joint_entry,s=e.reading,labels={POINT:'可点识别',READY:'等待确认研究前提',REVIEW_REQUIRED:'本问的研究前提尚未确认',NEEDS_INPUT:'需要补充信息',UNSUPPORTED:'当前方法尚不能处理本问',READING_RECHECK_REQUIRED:'本问读取尚未通过复核',RECHECK_REQUIRED:'本问结果需要重新核对'};

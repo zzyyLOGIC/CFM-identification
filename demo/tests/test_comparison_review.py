@@ -44,7 +44,7 @@ def quota(tmp_path, *, basis='PER_ARM_DRAW', count=2, multi=False, en=True):
     return case, r, s, a
 
 
-@pytest.mark.parametrize('total',[1,2,3])
+@pytest.mark.parametrize('total',[2,3])
 @pytest.mark.parametrize('en',[True,False])
 def test_ambiguous_draw_uses_actual_count_without_selecting_an_answer(tmp_path,total,en):
     c,r,s,a=quota(tmp_path,basis='UNRESOLVED',count=total,en=en)
@@ -138,7 +138,8 @@ def peer_comparison(tmp_path, basis, *, count=1, en=True, both=False, focal=None
 @pytest.mark.parametrize('en,both,count', [(True,False,1),(False,False,2),(True,True,2)])
 @pytest.mark.parametrize('auditor_asks', [True,False])
 def test_unresolved_peer_quota_gets_one_reviewed_question(tmp_path,en,both,count,auditor_asks):
-    c,r,s,a = peer_comparison(tmp_path,'UNRESOLVED',count=count,en=en,both=both)
+    # A one-neighbour site leaves room for both peer events at these quotas.
+    c,r,s,a = peer_comparison(tmp_path,'UNRESOLVED',count=count,en=en,both=both,focal='西湾')
     if auditor_asks:
         next(f for f in a['findings'] if f['field']=='targets.0').update(
             verdict='NEEDS_CLARIFICATION',question='How are remaining places assigned?')
@@ -164,6 +165,37 @@ def test_unresolved_peer_quota_gets_one_reviewed_question(tmp_path,en,both,count
     assert item['peer_change'] and str(count) in item['choices'][0]
     assert ('partners' in item['question']) == en
     assert not p.get('condition_review') and not p['backend_called'] and not p.get('independent_replay')
+
+
+@pytest.mark.parametrize('en,both,count', [(True,False,1),(False,False,2),(True,True,2)])
+@pytest.mark.parametrize('auditor_asks', [True, False])
+def test_zero_support_under_draw_precedes_choices_but_does_not_choose_target(
+        tmp_path, en, both, count, auditor_asks):
+    c,r,s,a = peer_comparison(tmp_path,'UNRESOLVED',count=count,en=en,both=both)
+    if auditor_asks:
+        next(f for f in a['findings'] if f['field']=='targets.0').update(
+            verdict='NEEDS_CLARIFICATION',question='Which rule?')
+    stages=[]
+    def call(request,stage):
+        stages.append(stage)
+        return {'joint_source_read':s,'joint_source_audit':a}[stage]
+    p=entry.prepare(c,r,call)
+    e=p['joint_entry']
+    assert stages==['joint_source_read','joint_source_audit']
+    assert e['reason_code']=='HISTORICAL_EVENT_IMPOSSIBLE' and e['state']=='NEEDS_INPUT'
+    assert e['support_check']['historical_only'] and e['support_check']['probability']=='0'
+    assert e['reading']['targets'][0]['value']['remaining_assignment']=='UNKNOWN'
+    assert len(p['clarification_questions'])==1 and not e.get('comparison_choices')
+    assert not any(p.get(k) for k in ('condition_review','proof','backend_called','estimation_handoff_allowed'))
+
+
+@pytest.mark.parametrize('en',[True,False])
+def test_single_slot_zero_is_diagnosed_in_both_languages(tmp_path,en):
+    c,r,s,a=quota(tmp_path,basis='UNRESOLVED',count=1,en=en)
+    p=entry.prepare(c,r,lambda req,st: {'joint_source_read':s,'joint_source_audit':a}[st])
+    assert p['joint_entry']['support_check']['arm']=='first'
+    assert ('original draw' if en else '原来的抽签') in p['clarification_questions'][0]
+    assert not p.get('proof') and not p['estimation_handoff_allowed']
 
 
 def test_peer_rule_must_be_sourced_and_cannot_be_substituted(tmp_path):

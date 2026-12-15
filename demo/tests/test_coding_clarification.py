@@ -46,6 +46,118 @@ def append(case, text):
         dict(source_id='user_reply_unit', kind='OTHER', text=text, label='Clarification')])
 
 
+def _pending_record_scope(subject='NO_RESULT_LINK', **extra):
+    from cfm_id import source_condition_choices as choices
+    from cfm_id_llm import iv_source_reading as reader
+    from demo.tests.test_record_scope import reading_and_audit
+    case, s, audit, path = reading_and_audit(subject=subject, binary_outcome=None, **extra)
+    study = s['study']['value']
+    study.update(outcome_event_code=None)
+    study['binary_coding_complete']['outcome'] = False
+    study['binary_coding']['outcome'] = 'The outcome code is not defined.'
+    audit['binding'] = reader.binding(case, s)
+    draft = dict(status='NEEDS_INPUT', reason='Please define the outcome codes.')
+    base = dict(draft=draft, draft_sha256=digest(draft), checks=[],
+                joint_entry={choices.FLAG:choices.IV_POINT_VERSION})
+    report = iv.entry.plan(case, workflow.base(base,case,s,reader.check_audit_current(case,s,audit)))
+    report['joint_entry']['input_diagnostics'] = [dict(field='study', cause='MISSING_IN_SOURCE')]
+    return case, report, path
+
+
+@pytest.mark.parametrize('event',['0','1'])
+@pytest.mark.parametrize('subject,status',[('NO_RESULT_LINK','UNKNOWN'),('RESULT','ADOPTED')])
+def test_binary_reply_revises_domain_only_and_restores_old_binding(event,subject,status):
+    from cfm_id_llm import source_revision, coding_clarification
+    case, old, path = _pending_record_scope(subject)
+    provider = Provider(event)
+    original = deepcopy(old)
+    now = append(case,provider.text)
+    context = continuation(now,case,old)
+    assert context and 'coding_seed' in context
+    def respond(request,stage):
+        result = provider(request,stage)
+        if stage=='joint_code_audit':
+            payload = json.loads(request['user_prompt'])
+            assert payload['recheck_record_fields']==[path]
+            row = payload['fields'][path]
+            assert row['record_scope']['binary_outcome'] is True
+            assert row['status']==status
+            result['iv_premises'][path] = deepcopy(row['record_scope'])
+        return result
+    result = project.direct_then_verify(now, respond, population_ate=True,clarification_handoff=context)
+    assert provider.stages==['joint_code_read','joint_code_audit']
+    assert old==original and not result.get('proof') and not result['backend_called']
+    assert result['coding_update']['dependent_fields']==[path]
+    assert result['joint_entry']['state']=='REVIEW_REQUIRED'
+    before=old['joint_entry']['reading']
+    reading=result['joint_entry']['reading']
+    assert reading['information']==before['information'] and reading['target']==before['target']
+    assert reading['study']['value']['outcome_event_code']==int(event)
+    pos=int(path.split('.')[1])
+    assert reading['conditions'][pos]['record_scope']==dict(before['conditions'][pos]['record_scope'],
+                                                           binary_outcome=True)
+    choice=next(i for i in result['condition_review']['items'] if i['code']=='consistency_and_binary_outcome')
+    assert bool(choice.get('requires_choice'))==(subject!='RESULT')
+    source_revision.validate(now,result)
+    coding_clarification.validate(now,result)
+    bad=deepcopy(result)
+    bad['joint_entry']['reading']['conditions'][pos]['record_scope']['actual']='PART_ONLY'
+    with pytest.raises(ValueError):
+        source_revision.validate(now,bad)
+
+
+@pytest.mark.parametrize('fault',['link','missing_reply','stale_domain','stance'])
+def test_changed_domain_requires_independent_review_of_same_link_and_reply(fault):
+    from cfm_id_llm import coding_clarification as coding
+    case, old, path = _pending_record_scope()
+    provider = Provider('0')
+    reply = append(case,provider.text)['sources'][-1]
+    code = coding.CodeReading(binding='test',reply_source_id=reply['source_id'],event_code='0',
+        disposition='OUTCOME_CODE_ONLY',zero_quote=provider.zero,one_quote=provider.one)
+    before = old['joint_entry']['reading']
+    after,changes = coding._apply(coding.IV,before,reply,code)
+    audit=deepcopy(old['joint_entry']['audit'])
+    facts=audit['iv_premises'][path]
+    facts['binary_outcome']=True
+    for row in audit['findings']:
+        if row['field']=='study' or (row['field']==path and fault!='missing_reply'):
+            row['evidence'].append(dict(source_id=reply['source_id'],quote=reply['text']))
+    if fault=='link':facts['subject']='RESULT'
+    if fault=='stale_domain':facts['binary_outcome']=None
+    if fault=='stance':facts['stance']='UNDECIDED'
+    check=coding.CodeCheck(reply_source_id=reply['source_id'],event_code='0',
+                           outcome_coding_only=True,reason='Rechecked')
+    with pytest.raises(coding._ReadAll):
+        coding._check_audit(coding.IV,audit,check,code,after,coding._derived_paths(changes))
+
+
+@pytest.mark.parametrize('fault',['one_label','title_only',None])
+def test_multiline_binary_domain_requires_evidence_for_both_labels(fault):
+    from cfm_id_llm import coding_clarification as coding
+    case,old,path=_pending_record_scope()
+    reply=append(case,'Outcome key\n0 employed\n1 not employed')['sources'][-1]
+    sid=reply['source_id']
+    code=coding.CodeReading(binding='test',reply_source_id=sid,event_code='0',
+        disposition='OUTCOME_CODE_ONLY',zero_quote='0 employed',one_quote='1 not employed')
+    after,changes=coding._apply(coding.IV,old['joint_entry']['reading'],reply,code)
+    audit=deepcopy(old['joint_entry']['audit'])
+    ref=sid+('#L1' if fault=='title_only' else '#L2')
+    audit['iv_premises'][path].update(binary_outcome=True,outcome_ref=ref)
+    for row in audit['findings']:
+        if row['field'] in ('study',path):
+            row['evidence'].extend(dict(source_id=sid+'#L'+str(i),quote=t)
+                for i,t in enumerate(reply['text'].splitlines(),1)
+                if not (fault=='one_label' and row['field']==path and i==3))
+    check=coding.CodeCheck(reply_source_id=sid,event_code='0',
+                           outcome_coding_only=True,reason='Rechecked')
+    args=(coding.IV,audit,check,code,after,coding._derived_paths(changes))
+    if fault:
+        with pytest.raises(coding._ReadAll):
+            coding._check_audit(*args)
+    else:
+        coding._check_audit(*args)
+
+
 class ReadAll(Exception):
     pass
 
@@ -90,6 +202,11 @@ class Provider:
         if 'dag_target' in b['fields']:
             from demo.tests.joint_fixtures import aligned_scope
             audit.update(aligned_scope(b['fields']))
+        else:
+            assert 'iv_premises' in b['output_schema']['required']
+            audit['intervention_review']=iv.action_audit()
+            path=next(k for k,v in b['fields'].items() if v.get('code')=='consistency_and_binary_outcome')
+            audit['iv_premises']={'version':'iv-premises/1',path:'BINARY_OUTCOME_UNDER_ACTUAL_VALUES'}
         return audit
 
 
@@ -99,6 +216,72 @@ def start(kind, provider):
     context = continuation(now, case, report)
     assert 'coding_seed' in context
     return now, report, context
+
+
+@pytest.mark.parametrize('cause,expected', [
+    ('READING_OMISSION','READING_RECHECK_REQUIRED'),
+    ('MISSING_IN_SOURCE','NEEDS_INPUT'),
+    ('BAD_BINDING','READING_RECHECK_REQUIRED')])
+def test_coding_reply_never_clears_an_adverse_record_scope_finding(cause,expected):
+    provider = Provider()
+    case, old, context = start('iv', provider)
+    original = deepcopy(old)
+    stages = []
+
+    def audit_issue(request, stage):
+        stages.append(stage)
+        if stage == 'joint_gap_review':
+            b = json.loads(request['user_prompt'])
+            assert len(b['gaps']) == 1
+            path, gap = next(iter(b['gaps'].items()))
+            assert gap['candidate']['code'] == 'consistency_and_binary_outcome'
+            return dict(binding='stale' if cause=='BAD_BINDING' else b['binding'],
+                scientific_approval=False, findings=[dict(field=path,
+                    cause=cause if cause!='BAD_BINDING' else 'READING_OMISSION',
+                    reason='Source meaning', evidence=gap['candidate']['evidence'],
+                    question='Does this describe the actual outcome?' if cause=='MISSING_IN_SOURCE' else None)])
+        raw = provider(request,stage)
+        if stage=='joint_code_audit':
+            path = next(k for k in raw['iv_premises'] if k.startswith('conditions.'))
+            raw['iv_premises'][path]='ACTUAL_VALUES_LOGGED_ONLY'
+            raw['coding_check']['outcome_coding_only']=False
+            for row in raw['findings']:
+                if row['field'] in (path,'coverage'):
+                    row.update(verdict='READING_ERROR',reason='This only describes which values were recorded.')
+        return raw
+
+    result=project.direct_then_verify(case,audit_issue,population_ate=True,clarification_handoff=context)
+    assert stages==['joint_code_read','joint_code_audit','joint_gap_review']
+    assert old==original and result['draft']==old['draft']
+    assert result['joint_entry']['state']==expected
+    assert result['joint_entry']['unapproved_coding_check']['outcome_coding_only'] is False
+    assert bool(result['clarification_questions'])==(expected=='NEEDS_INPUT')
+    assert not any(result.get(k) for k in ('condition_review','proof','coding_update',
+        'backend_called','estimation_handoff_allowed','independent_replay','scientific_approval'))
+
+
+@pytest.mark.parametrize('kind', ['iv','dag'])
+def test_a_code_only_reply_never_rolls_the_audit_again_for_an_unchanged_condition(kind):
+    provider = Provider()
+    case, before, handoff = start(kind, provider)
+    original = deepcopy(before)
+
+    def disagree(request, stage):
+        raw = provider(request, stage)
+        if stage == 'joint_code_audit':
+            for row in raw['findings']:
+                if row['field'] in ('conditions.0', 'coverage'):
+                    row.update(verdict='READING_ERROR', reason='An earlier premise has a narrower scope.')
+        return raw
+
+    report = project.direct_then_verify(case, disagree, population_ate=True, clarification_handoff=handoff)
+    assert provider.stages == ['joint_code_read', 'joint_code_audit']
+    assert report['joint_entry']['state']=='READING_RECHECK_REQUIRED'
+    assert report['joint_entry']['disputed_premises']==['conditions.0']
+    assert report['joint_entry']['reading']['conditions']==original['joint_entry']['reading']['conditions']
+    assert before==original
+    assert not any(report.get(k) for k in ('condition_review','proof','coding_update',
+        'backend_called','estimation_handoff_allowed','independent_replay','scientific_approval'))
 
 
 @pytest.mark.parametrize('kind,event', [('iv','1'), ('dag','0'), ('dag','1')])

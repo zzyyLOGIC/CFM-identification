@@ -84,6 +84,7 @@ class Run:
     attachment_report: dict | None = None
     data: object = None
     network: object = None
+    evidence_index: object = field(default=None, repr=False)
     synthetic: bool = False
     provider: str = 'longcat'
     model_settings: dict = field(default_factory=dict)
@@ -284,8 +285,10 @@ class Engine:
             run.busy=True; run.error=None
         def work():
             try:
-                function(run,*args)
-                if run.automatic_review:self._continue_automatically(run)
+                from cfm_id_llm.evidence_index import use
+                with use(getattr(run, 'evidence_index', None)):
+                    function(run,*args)
+                    if run.automatic_review:self._continue_automatically(run)
             except Exception as exc:
                 code=getattr(exc,'code',None) or getattr(exc,'reason',None) or type(exc).__name__
                 # Provider exceptions have deliberately bounded messages. Do not
@@ -450,6 +453,8 @@ class Engine:
                 edges=len(run.network.edges),completeness=run.network.completeness)
         if shared_tables is not None:
             append_sources(case, shared_tables)
+            from cfm_id_llm.evidence_index import EvidenceIndex
+            run.evidence_index = EvidenceIndex.build(shared_tables, run.network)
         if 'common_assumptions' in payload:
             from .study_choices import append_choices
             append_choices(case,payload['common_assumptions'])
@@ -482,6 +487,13 @@ class Engine:
         return 'draft_first'
 
     def _direct_verify(self,run,previous_draft=None):
+        # The first worker creates the file index during intake. Subsequent
+        # user actions already have it when their worker is launched.
+        from cfm_id_llm.evidence_index import use
+        with use(getattr(run, 'evidence_index', None)):
+            return self._verify_materials(run, previous_draft)
+
+    def _verify_materials(self,run,previous_draft):
         run.reading_checkpoint_active=True
         if not run.replaying_calls:
             run.network_flow=self._network_flow_for(run)
@@ -800,7 +812,7 @@ class Engine:
         """
         from cfm_id_llm.providers.base import ProviderError
         from cfm_id_llm.source_packet import compact_request
-        request=compact_request(request,stage)
+        request=compact_request(request,stage,file_index=getattr(run,'evidence_index',None))
         try:return self.call(run,request,stage)
         except ProviderError as exc:
             empty_transport=(exc.code=='TRANSPORT_ERROR' and exc.diagnostics.get('response_bytes')==0)

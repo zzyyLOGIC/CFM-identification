@@ -12,6 +12,8 @@ from demo.tests.test_iv_natural_entry import fixture, finish
 
 def current():
     case, wire = fixture()
+    case['business_question']='What is the effect of a Visit?'
+    wire['target']['value']['description']='Effect of a Visit'
     case['sources'][0]['text'] += '\nSpring intake\nMail,Visit,Placed\n入职前确定的范围'
     wire['study']['evidence'] = [dict(source_id='s#L'+str(i)) for i in (2, 3, 4)]
     wire['study']['value'].update(context='Spring intake\n入职前确定的范围',
@@ -63,7 +65,11 @@ def test_live_excerpt_check_precedes_but_never_replaces_the_audit(fault):
             assert list(body['output_schema']['properties']['updates']['properties']) == [path]
             return dict(binding=body['repair_binding'],updates={path:'Spring intake'})
         assert 'audit' in stage
+        path=next(k for k,v in body['fields'].items() if v.get('code')=='consistency_and_binary_outcome')
         return dict(binding='bad' if fault=='stale' else body['input_binding'],
+            iv_premises={'version':reader.PREMISE_CHECKS.version,path:'BINARY_OUTCOME_UNDER_ACTUAL_VALUES'},
+            intervention_review=dict(version='intervention-review/1',requested='Visit',recorded='Visit',
+                                     record_ref='s#L3',proposed='Visit',relation='SAME_ACTION',link_ref=None),
             scientific_approval=False,findings=[dict(field=k,reason='Checked each role.',
             verdict='READING_ERROR' if fault=='swapped' and k=='study' else 'MATCH',
             evidence=v.get('evidence',[]), question=None) for k,v in body['fields'].items()])

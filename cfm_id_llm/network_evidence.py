@@ -1,6 +1,7 @@
 """Network reading facts. Resolve mechanical consequences, never scientific consent."""
 from copy import deepcopy
 from fractions import Fraction
+from .premise_basis import ACTUAL_OUTCOME
 
 
 def canonical_target(target):
@@ -21,12 +22,8 @@ def canonical_target(target):
 
 CONSISTENCY = (
     'Check whether the source defines each recorded outcome as the result under the complete '
-    'arrangement actually used for that observation. This correspondence can be stated in '
-    'ordinary language, including in the definition of the score. It does not require the '
-    'term potential outcome, outcomes under unobserved arrangements, or absence of spillovers. '
-    'Check the same units, period and treatment version. A codebook, compliance, logging '
-    'outcomes alongside assignments, or linking two files alone leaves this UNKNOWN. '
-    'Retain refusals, uncertainty and conflicting versions. Never extend a limited scope.'
+    'arrangement actually used for that observation. This allows spillovers. '
+    'Logging outcomes alongside assignments alone does not establish it. ' + ACTUAL_OUTCOME
 )
 FINITE_MEANS = (
     'Where study or outcome_bounds carries the outcome domain, finite_means records a separate '

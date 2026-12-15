@@ -172,7 +172,13 @@ def prepare(case, e):
     return problem
 
 
-def review_item(english):
+def review_item(english, *, observational=False):
+    if observational:
+        return dict(code='whole_assignment_scope',
+            label='What changes' if english else '比较范围',
+            quote=('Compare complete plans for the same units and weights. Use the overall shares '
+                   'and averages for those plans. Later links do not define the groups or outcomes.'
+                   if english else '名单和权重不变，比较完整方案。使用各方案的总体占比和平均结果，不按事后关系分组或定义结果。'))
     return dict(code='whole_assignment_scope',
         label='What changes' if english else '比较范围',
         quote=('Compare complete assignments for the same units and weights. Interactions can change after the draw. '

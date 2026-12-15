@@ -4,9 +4,11 @@ An audit has one complete candidate and a number of individually named checks.
 They often quote the same candidate and the same source lines dozens of times.
 Only encode identical values at known paths. Never resolve model output.
 """
+from copy import deepcopy
 import json
 
 from .source_interpretation import RULES
+from . import evidence_index
 
 
 _REF = '$study_ref'
@@ -105,6 +107,9 @@ def _restore(body):
             catalog[sid] = '\n'.join(catalog.get(f'{sid}#L{i}', '')
                                       for i in range(1, value[_DOC] + 1))
     body = dict(body, source_catalog=catalog)
+    if (evidence_index.INDEX in body or 'computed_support_by_field' in body
+            or evidence_index.ARM_CELLS in _wire(body)):
+        body = evidence_index.expand(deepcopy(body))
     def expand(obj):
         if isinstance(obj, list):
             return [expand(v) for v in obj]
@@ -130,7 +135,23 @@ def _unique(pairs):
     return result
 
 
-def compact_request(request, stage):
+def _encode(body):
+    # Share the field plan and comparison work between the two encodings.
+    # Only the catalog changes here. The string is stable across later edits.
+    catalog = dict(body['source_catalog'])
+    _share_documents(catalog)
+    packed = _wire(dict(body, source_catalog=catalog))
+    guide = _GUIDE if _REF in packed or _LINE in packed else ''
+    if _DOC in packed:
+        guide += _DOC_GUIDE
+    if any(marker in packed for marker in evidence_index.MARKERS if marker != evidence_index.ARM_CELLS):
+        guide += evidence_index.GUIDE
+    if evidence_index.ARM_CELLS in packed:
+        guide += evidence_index.ARM_GUIDE
+    return len(packed.encode('utf-8')) + len(guide.encode('utf-8')), packed, guide
+
+
+def compact_request(request, stage, *, file_index=None):
     """Keep sources, schema, field names, instructions and all checks intact."""
     if not stage.startswith(_STAGES) or not isinstance(request, dict):
         return request
@@ -142,8 +163,11 @@ def compact_request(request, stage):
         if not (isinstance(body, dict) and isinstance(body.get('source_catalog'), dict)
                 and isinstance(body.get('output_schema'), dict)):
             return request
-        original = _wire(body)
-        if any(marker in original for marker in (_REF, _LINE, _DOC, _RULES)):
+        def canonical(tree):
+            return json.dumps(tree, sort_keys=True, ensure_ascii=False, allow_nan=False)
+
+        original = canonical(body)
+        if any(marker in original for marker in (_REF, _LINE, _DOC, _RULES, *evidence_index.MARKERS)):
             return request
         _share_fields(body)
         for section in _SECTIONS:
@@ -151,13 +175,25 @@ def compact_request(request, stage):
                 body[section] = _map_lines(body[section], body['source_catalog'])
         if RULES in request['system_prompt'] and isinstance(body.get('reading_contract'), str):
             body['reading_contract'] = body['reading_contract'].replace(RULES, _RULES)
-        _share_documents(body['source_catalog'])
-        packed = _wire(body)
-        guide = _GUIDE if _REF in packed or _LINE in packed else ''
-        if _DOC in packed:
-            guide += _DOC_GUIDE
-        if len(packed) + len(guide) >= len(raw) or _wire(_restore(body)) != original:
+        best = _encode(body)
+        if file_index and file_index.tables:
+            evidence_index.pack(body, file_index)
+            indexed = _encode(body)
+            if indexed[0] < best[0]:
+                best = indexed
+        # A short list can save fewer bytes than its notation guide costs.
+        # Keep the existing file encoding available as a separate alternative.
+        if '"arm_cells"' in raw and evidence_index.candidate_cells(body):
+            compressed = _encode(body)
+            if compressed[0] < best[0]:
+                best = compressed
+        size, packed, guide = best
+        if size >= len(raw.encode('utf-8')):
+            return request
+        # Compare actual wire bytes after expansion, allowing object key order
+        # to change but not list positions, JSON types, source facts or checks.
+        if canonical(_restore(json.loads(packed))) != original:
             return request
         return dict(request, user_prompt=packed, system_prompt=request['system_prompt'] + guide)
-    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError, AttributeError):
         return request

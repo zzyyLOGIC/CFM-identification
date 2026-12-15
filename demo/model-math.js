@@ -9,11 +9,15 @@
  'use strict';
  const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const greek=/[\u0370-\u03ff]/, han=/[\u3400-\u9fff]/;
- const mathWords=/^(?:Pr|do|exp|log|ln|sin|cos|tan|min|max|Var|Cov|argmin|argmax)$/;
+ const mathWords=/^(?:Pr|do|exp|log|ln|sin|cos|tan|min|max|Var|Cov|argmin|argmax|binom|floor|ceil)$/;
+ const greekNames={alpha:'α',beta:'β',gamma:'γ',delta:'δ',theta:'θ',lambda:'λ',mu:'μ',pi:'π',rho:'ρ',sigma:'σ',tau:'τ'};
  function proseWord(text,index){
+  const field=/^[A-Za-z]{2,}_[A-Za-z]\w+/.exec(text.slice(index));
+  if(field)return field[0];
   const word=/^[A-Za-z]{2,}/.exec(text.slice(index))?.[0];
   if(!word)return '';
   const rest=text.slice(index+word.length);
+  if(Object.hasOwn(greekNames,word)&&/^\s*=(?!=)/.test(rest))return '';
   return /^[_^]/.test(rest)||(mathWords.test(word)&&/^\s*[([{]/.test(rest))?'':word;
  }
  const opening={'(':')','[':']','{':'}'};
@@ -27,6 +31,12 @@
   }catch{return escape(raw);}
  }
  function bareTex(source){
+  // Only within parsed, bare mathematics. Preserve names such as sum_sales,
+  // prose, literal TeX, and the untouched source shown under the original reply.
+  source=source.replace(/\bsum(?=_(?:\{|[A-Za-z]\b))/g,'∑')
+    .replace(/(∑_\{[A-Za-z]\w*)\s+in\s+(?=[A-Za-z{])/g,'$1∈')
+    .replace(/\b[A-Za-z]+(?=_(?:\{|[A-Za-z0-9]\b)|\s*=(?!=))/g,
+      word=>Object.hasOwn(greekNames,word)?greekNames[word]:word);
   // Preserve literal grouping braces; only braces following _/^ are TeX groups.
   // Parentheses, operators and signs are preserved, never simplified.
   let i=0;
@@ -45,7 +55,8 @@
     else out+=c;
    }return out;
   }
-  return run().replace(/\b(\d+)\/(\d+)\b/g,'\\frac{$1}{$2}');
+  return run().replace(/\b(\d+)\/(\d+)\b/g,'\\frac{$1}{$2}')
+    .replace(/\b(floor|ceil|binom)(?=\s*\()/g,'\\operatorname{$1}');
  }
  function bareEnd(text,start){
   const stack=[];let i=start,script=false;
@@ -54,7 +65,12 @@
    if(c==='\n'||c==='\r')break;
    // A bare formula can sit inside an English sentence. Do not typeset the
    // surrounding words as a product of letters, or swallow the next sentence.
-   if(!stack.length&&!script&&proseWord(text,i))break;
+   if(!stack.length&&!script&&/[a-zA-Z]/.test(c)){
+    if(proseWord(text,i))break;
+    // A recognized word is a single token. Its suffix is not new prose.
+    while(/[a-zA-Z]/.test(text[i]||''))i++;
+    continue;
+   }
    if(c==='.'&&!stack.length&&!( /\d/.test(text[i-1]||'')&&/\d/.test(text[i+1]||'')))break;
    if(c==='\\'){
     const command=/^\\(?:[A-Za-z]+|[^A-Za-z])/.exec(text.slice(i));

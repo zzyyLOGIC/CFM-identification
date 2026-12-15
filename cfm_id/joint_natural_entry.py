@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 import re
 from cfm_id_bridge.scientific_binding import sha
-from cfm_id_llm import joint_reading as reader, network_premises, source_revision
+from cfm_id_llm import joint_reading as reader, premise_basis, source_revision
 from cfm_id_llm.providers.base import ProviderError
 from cfm_id_llm.compact_study import digest
 from . import dag_joint, finite_mean_joint
@@ -161,7 +161,23 @@ def required_source_conditions(s, entry=None):
     return required
 
 
-def _network_refusal(case, reading, audit):
+def _unrestricted_refusal(reading, row):
+    """Require the entire audited roster, not a subset used in one contrast."""
+    if row.get('target_indices') is not None or row.get('all_assignments') is False:
+        return False
+    if row.get('covered_nodes') is None:
+        return not row.get('local_scope')
+    if reading['family']['value'] != 'NETWORK_LOCAL_BUNDLE':
+        return False
+    nodes = ((reading.get('network') or {}).get('value') or {}).get('nodes') or []
+    covered = row['covered_nodes']
+    if not nodes or len(nodes) != len(set(nodes)) or len(covered) != len(nodes) or set(covered) != set(nodes):
+        return False
+    return (not row.get('local_scope') or
+            condition_decisions.covers_assignment_scope(row, row['code']))
+
+
+def _network_refusal(case, reading, audit, *, protocol=None):
     """A matched global refusal can stop this route, never certify it.
 
     Use only premises required by all methods of these readers. A dispute
@@ -178,43 +194,54 @@ def _network_refusal(case, reading, audit):
     if not targets or any(findings.get(k, {}).get('verdict') != 'MATCH'
                           for k in ('family','study','network','target_scope_crosscheck',*targets)):
         return None
-    disputed = False
+    disputed = set()
     for key, item in findings.items():
         if item['verdict'] == 'MATCH':
             continue
-        # An open question about records cannot undo a global refusal.
-        # An open target, condition, or general coverage question can.
-        if key != 'information' and not key.startswith('information.'):
-            if key != 'coverage' or item['verdict'] != 'READING_ERROR':
-                return None
-        disputed = True
+        # A missing draw rule cannot make an explicitly rejected link
+        # between outcomes and actual assignments true. Keep the open
+        # question in the audit. Never resolve a disputed design here.
+        if key == 'design' and item['verdict'] == 'NEEDS_CLARIFICATION':
+            disputed.add('design')
+        elif key == 'information' or key.startswith('information.') or (
+                key == 'coverage' and item['verdict'] == 'READING_ERROR'):
+            disputed.add('data')
+        else:
+            return None
     labels = {'consistency': 'the link between recorded outcomes and the actual assignment',
               'fixed_network': 'the assumption that the network was fixed before assignment'}
     for code, label in labels.items():
+        if 'design' in disputed and (code != 'consistency' or
+                findings.get('coverage', {}).get('verdict') != 'MATCH'):
+            continue
         rows = [(i,c) for i,c in enumerate(reading['conditions']) if c['code']==code]
         if len(rows) != 1:
             continue
         i, row = rows[0]
-        if code == 'fixed_network' and family == 'NETWORK_FINITE_POLICY':
-            from .whole_assignment import candidate
-            if candidate(case, reading, audit):
+        if code == 'fixed_network' and family in ('NETWORK_FINITE_POLICY','NETWORK_OBSERVATIONAL_POLICY'):
+            from . import policy_requirements
+            entry=dict(protocol or {},reading=reading,audit=audit)
+            method = policy_requirements.resolve(case,entry)
+            if method.needs_role_review or not method.uses_links:
                 # This separate method does not consume a graph. The refusal
                 # remains in the reading and is never converted to approval.
                 continue
         finding = findings.get(f'conditions.{i}', {})
-        if (row['status']=='NOT_ADOPTED' and not row.get('local_scope')
-                and row.get('target_indices') is None and row.get('covered_nodes') is None
-                and row.get('all_assignments') is not False
+        if (row['status']=='NOT_ADOPTED' and _unrestricted_refusal(reading, row)
                 and finding.get('verdict')=='MATCH' and cites(row,finding)):
             if case.get('response_language')=='en':
                 message = f'This method requires {label}, which the study explicitly rejects. '
-                if disputed:
+                if 'data' in disputed:
                     message += 'The data source review remains unresolved. '
+                if 'design' in disputed:
+                    message += 'Clarifying the draw alone would not resolve this. '
                 message += 'No result was calculated.'
             else:
                 message = '材料明确不采用本方法所需的前提“'+LABELS[code]+'”。'
-                if disputed:
+                if 'data' in disputed:
                     message += '资料范围仍有分歧。'
+                if 'design' in disputed:
+                    message += '只补充抽签规则仍无法继续。'
                 message += '未计算结果。'
             return row, message
     return None
@@ -296,8 +323,50 @@ def merge_audited_gaps(reading, audit, planned):
     return proposed
 
 
+def disputed_premise_stop(case, report, call, source_reader, reading, audit):
+    """A gap check may authorize a question, never a replacement approval."""
+    from cfm_id_llm import network_premises, source_gap_review, study_declarations
+    rules = getattr(source_reader, 'PREMISE_CHECKS', network_premises.PREMISE_CHECKS)
+    gaps = rules.disputed_adoption(reading, audit)
+    if not gaps or audit['binding'] != source_reader.binding(case, reading):
+        return None
+    r = base(report, case, reading, audit)
+    entry = r['joint_entry']
+    entry.update(disputed_premises=list(gaps), gap_reviews=[],
+                 attempts=[dict(reading=reading, audit=audit)],
+                 failure_details=[dict(kind='MODEL_SOURCE_MISMATCH', field=f['field'], reason=f['reason'])
+                                  for f in audit['findings'] if f['verdict'] != 'MATCH'])
+    # An explicit, intact choice is not missing information. It still cannot
+    # override a reviewer objection, supply a compound premise, or run a solver.
+    declarations = study_declarations.selected_lines(case)
+    if any(declarations.get(gap['candidate']['code']) in
+           {ev['source_id'] for ev in gap['candidate']['evidence']} for gap in gaps.values()):
+        return stop(r, 'READING_RECHECK_REQUIRED', 'SOURCE_AUDIT_FAILED',
+            'The review disagrees with a condition you already selected. No result was issued.'
+            if case.get('response_language') == 'en' else '复核结果与你已选的条件有分歧，尚未计算。')
+    request = source_gap_review.request(case, reading, gaps,
+        reading_contract=source_reader.request(case)['system_prompt'])
+    response = call(request, 'joint_gap_review')
+    try:
+        gap = source_gap_review.check(case, reading, gaps, response)
+    except (KeyError, TypeError, ValueError) as exc:
+        entry['gap_error'] = str(exc)[:500]
+    else:
+        entry['gap_reviews'].append(gap)
+        entry['input_diagnostics'] = gap['findings']
+        if all(f['cause'] in ('EXPLICIT_UNKNOWN','MISSING_IN_SOURCE','SOURCE_CONFLICT')
+               for f in gap['findings']):
+            return stop(r, 'NEEDS_INPUT', 'SOURCE_AMBIGUITY',
+                'Please clarify how to interpret the records.' if case.get('response_language') == 'en'
+                else '请说明本次研究怎样理解记录中的结果。', [f['question'] for f in gap['findings']])
+    return stop(r, 'READING_RECHECK_REQUIRED', 'SOURCE_AUDIT_FAILED',
+        'The two readings disagree about what the recorded result represents. No result was issued.'
+        if case.get('response_language') == 'en' else '两次读取对记录中结果的含义有分歧，尚未给出识别结论。')
+
+
 def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None,diagnose_stop=None,
             scope_boundary=None,exclusion=None,audited_prior=None):
+    from cfm_id_llm import source_coverage
     report=current_protocol(report)
     source_reader=reader_module or reader
     planner=planner or plan
@@ -310,7 +379,11 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
         raw=None;semantic=None;role_change=None;role_review=None
         suffix='' if attempt==0 else '_retry1'
         try:
-            if field_repair is not None:
+            if field_repair and field_repair.get('kind') == source_coverage.VERSION:
+                # The first auditor located omitted facts. Do not have a model
+                # transcribe them again. A new complete audit remains mandatory.
+                raw=deepcopy(field_repair['candidate'])
+            elif field_repair is not None:
                 from cfm_id_llm import source_role_repair
                 from cfm_id_llm.source_field_repair import apply as apply_field_repair
                 response=call(field_repair['request'],'joint_source_read'+suffix)
@@ -352,7 +425,10 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
             def check_full(response):
                 if role_change and isinstance(response,dict):
                     response={k:v for k,v in response.items() if k!='statement_roles'}
-                return check_current(case,s,response)
+                checked=check_current(case,s,response)
+                if field_repair and field_repair.get('kind') == source_coverage.VERSION:
+                    source_coverage.verify(field_repair,s,checked)
+                return checked
             audit_raw=None
             try:
                 try:
@@ -379,7 +455,7 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                 # of the source reading. Retain it and stop. Only a valid
                 # substantive objection can authorize a source reread here.
                 try:
-                    if isinstance(exc, network_premises.MissingCitation):
+                    if isinstance(exc, premise_basis.MissingCitation):
                         audit_raw=exc.retain_objections(audit_raw)
                     a=check_full(audit_raw)
                 except (ValueError,TypeError,KeyError) as invalid:
@@ -395,6 +471,19 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                     attempts.append(dict(error=str(exc), raw_reading=raw, disputed_review=a,
                         field_repair=dict(binding=field_repair['binding'],paths=field_repair['paths'],
                             statement_roles=audit_raw.get('statement_roles'))))
+                    original=attempts[-2]
+                    gaps=source_role_repair.period_question(original['reading'],original['audit'],
+                        s,a,role_change,audit_raw.get('statement_roles'))
+                    if gaps:
+                        disputed=review_disputed_event(case,report,original['reading'],original['audit'],
+                            gaps,call,json.loads(request['user_prompt']).get('reading_contract'),gap_reviews)
+                        if disputed is not None:
+                            disputed['joint_entry'].update(attempts=attempts,
+                                unresolved_source_findings=[f for f in original['audit']['findings']
+                                                            if f['verdict']!='MATCH'],
+                                audit_repairs=audit_repairs,reading_repairs=reading_repairs,
+                                gap_reviews=gap_reviews,semantic_repairs=semantic_repairs)
+                            return disputed
                     break
             original_audit=deepcopy(a)
             if not any(x['verdict']=='READING_ERROR' for x in a['findings']) and hasattr(source_reader,'semantic_request'):
@@ -434,6 +523,8 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                     unchanged_fields_preserved=True,independent_full_audit=True)
                 if role_review:
                     attempts[-1]['field_repair']['classification']=role_review
+                if field_repair.get('kind') == source_coverage.VERSION:
+                    attempts[-1]['field_repair']['source']=source_coverage.VERSION
             field_repair=None
             if hasattr(source_reader,'wire_normalizations'):
                 attempts[-1]['wire_normalizations']=source_reader.wire_normalizations(raw)
@@ -449,10 +540,22 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                         audit_repairs=audit_repairs, reading_repairs=reading_repairs,
                         semantic_repairs=semantic_repairs, gap_reviews=gap_reviews)
                     return stopped
-            # A matched refusal remains decisive when the source type is
-            # clear but unsupported. Do not hide it behind a later data check.
+            # A scope difference can exclude the data before we choose a
+            # method. Do not attribute the stop to a rejected method premise
+            # when the source dispute itself prevents resolving the method.
             blocker = exclusion(case,s,a) if exclusion else None
-            refusal = None if blocker else _network_refusal(case, s, a)
+            if errors and not blocker:
+                from cfm_id_llm.target_data_scope import disjoint_source
+                mismatch_scope=disjoint_source(s,a,raw)
+                if mismatch_scope:
+                    stopped=scope_stop(case,base(report,case,s,a),mismatch_scope['field'],
+                        match_field=mismatch_scope['match_field'],axes=mismatch_scope['axes'])
+                    stopped['joint_entry'].update(scope_exclusion=mismatch_scope,
+                        unresolved_source_findings=deepcopy(errors),attempts=attempts,
+                        audit_repairs=audit_repairs,reading_repairs=reading_repairs,
+                        gap_reviews=gap_reviews,semantic_repairs=semantic_repairs)
+                    return stopped
+            refusal = None if blocker else _network_refusal(case, s, a, protocol=report['joint_entry'])
             if refusal:
                 row, message = refusal
                 blocker = ('REQUIRED_PREMISE_NOT_ADOPTED',message,
@@ -480,11 +583,31 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                             attempts=attempts, audit_repairs=audit_repairs, reading_repairs=reading_repairs,
                             gap_reviews=gap_reviews, semantic_repairs=semantic_repairs)
                         return stopped
+                disputed=disputed_premise_stop(case,report,call,source_reader,s,a)
+                if disputed is not None:
+                    disputed['joint_entry'].update(attempts=attempts, audit_repairs=audit_repairs,
+                        reading_repairs=reading_repairs, semantic_repairs=semantic_repairs,
+                        gap_reviews=gap_reviews+disputed['joint_entry']['gap_reviews'])
+                    return disputed
+                if not attempt:
+                    from cfm_id_llm.policy_source_gaps import disputed_event
+                    from .recorded_treatment import assignment_gap
+                    proposed=assignment_gap(case,s,a) or disputed_event(s,a)
+                    if proposed:
+                        disputed=review_disputed_event(case,report,s,a,proposed,call,
+                            json.loads(request['user_prompt']).get('reading_contract'),gap_reviews)
+                        if disputed is not None:
+                            disputed['joint_entry'].update(attempts=attempts,
+                                unresolved_source_findings=deepcopy(errors),
+                                audit_repairs=audit_repairs,reading_repairs=reading_repairs,
+                                gap_reviews=gap_reviews,semantic_repairs=semantic_repairs)
+                            return disputed
                 feedback=errors
                 rejected_binding=source_reader.binding(case,s)
                 from cfm_id_llm.source_field_repair import request as field_repair_request
                 if not attempt:
-                    field_repair=field_repair_request(case,source_reader,raw,errors,reading=s,audit=a)
+                    field_repair=(source_coverage.plan(case,source_reader,s,a)
+                                  or field_repair_request(case,source_reader,raw,errors,reading=s,audit=a))
                 continue
             # A source-audited unsupported restriction is already decisive for
             # stopping. Never approve a disputed field or run a solver here.
@@ -538,6 +661,12 @@ def prepare(case,report,call,*,reader_module=None,planner=None,gap_resolver=None
                     gap=source_gap_review.check(case,s,gaps,call(
                         source_gap_review.request(case,s,gaps,reading_contract=json.loads(request['user_prompt']).get('reading_contract')),'joint_gap_review'+suffix))
                     gap_reviews.append(gap)
+                    from cfm_id_llm.observed_records import disputed_pairing
+                    dispute=disputed_pairing(case,s,a,gap)
+                    if dispute:
+                        # The original omission opinion stays in gap_reviews.
+                        # No reading, scientific decision or evidence is changed.
+                        gap=dict(gap,findings=[dispute])
                     omissions=[x for x in gap['findings'] if x['cause']=='READING_OMISSION']
                     if omissions:
                         from cfm_id_llm.source_field_repair import gap_request
@@ -641,7 +770,57 @@ def _event_code_questions(reading):
     return [f'{y} 的 0 和 1 分别表示什么？' for y in reader.unresolved_binary_events(reading)]
 
 
-def scope_stop(case, report, key, *, match_field='matches_target'):
+def review_disputed_event(case,report,reading,audit,gaps,call,contract,reviews):
+    """A second source check can ask about a missing fact but cannot approve the reading."""
+    from cfm_id_llm import source_gap_review
+    from .recorded_treatment import ASSIGNMENT_GAP, assignment_message
+    action=any(item.get('reason_code')==ASSIGNMENT_GAP for item in gaps.values())
+    period=any(item.get('reason_code')=='PERIOD_EFFECT_UNRESOLVED' for item in gaps.values())
+    english=case.get('response_language')=='en'
+    r=base(report,case,reading,audit)
+    request=source_gap_review.request(case,reading,gaps,reading_contract=contract)
+    raw=call(request,'joint_audit_question_review')
+    try:
+        review=source_gap_review.check(case,reading,gaps,raw)
+    except (ValueError,TypeError,KeyError) as exc:
+        r['joint_entry']['gap_error']=str(exc)[:500]
+    else:
+        reviews.append(review)
+        findings=review['findings']
+        r['joint_entry']['input_diagnostics']=findings
+        if any(f['cause']=='READING_OMISSION' for f in findings):
+            # Retain all original objections for the existing, bounded repair.
+            return None
+        if period or action:
+            from cfm_id_llm.source_role_repair import cites
+            if not all(cites(gaps[f['field']]['candidate'],f) for f in findings):
+                return None
+        if all(f['cause'] in ('MISSING_IN_SOURCE','EXPLICIT_UNKNOWN','SOURCE_CONFLICT')
+               for f in findings):
+            message=('Please check how the recorded outcome relates to your question.'
+                     if english else '请核对记录的结果和你要比较的结果是否一致。')
+            if period:
+                message=('Could an earlier assignment affect a later result?'
+                         if english else '前一期的安排会影响后一期的结果吗？')
+            if action:
+                message=assignment_message(case)
+            return stop(r,'NEEDS_INPUT','SOURCE_AMBIGUITY',message,
+                list(dict.fromkeys(f['question'] for f in findings)))
+    # A disputed reading is not evidence that the effect cannot be identified.
+    if action:
+        return stop(r,'READING_RECHECK_REQUIRED','SOURCE_AUDIT_FAILED',
+            'We could not verify whether the assignment rule applies to the recorded action.'
+            if english else '尚未核实抽签规则是否适用于记录中的实际行为。')
+    if period:
+        return stop(r,'READING_RECHECK_REQUIRED','SOURCE_AUDIT_FAILED',
+            'The effect of earlier assignments is still unclear. No result was issued.'
+            if english else '前期安排是否影响后期结果仍有分歧，暂未计算。')
+    return stop(r,'READING_RECHECK_REQUIRED','SOURCE_AUDIT_FAILED',
+        'The recorded event could not be matched to the requested outcome. No result was issued.'
+        if case.get('response_language')=='en' else '尚未核实记录的事件与所问结果的对应关系，未计算。')
+
+
+def scope_stop(case, report, key, *, match_field='matches_target', axes=None):
     """Keep a known mismatch separate from a missing link or a missing code."""
     entry=report['joint_entry']
     claim=entry['reading'][key]
@@ -652,8 +831,9 @@ def scope_stop(case, report, key, *, match_field='matches_target'):
     names={'population':('population','人群'),'outcome':('outcome','结果定义'),
            'period':('period','时期'),'setting':('setting','研究背景')}
     if match is False:
-        axes=[names[k][0 if english else 1] for k in names if scope.get(k)=='DIFFERENT']
-        label=', '.join(axes) if english else '、'.join(axes)
+        if axes is None:
+            axes=[k for k in names if scope.get(k)=='DIFFERENT']
+        label=(', ' if english else '、').join(names[k][0 if english else 1] for k in axes)
         message=(f"The data and the question differ in {label or 'study scope'}. This method cannot transfer the result."
                  if english else f"资料与问题的{label or '研究范围'}不同，当前方法不能直接套用这份资料。")
         entry['input_diagnostics']=[dict(field=key,cause='INFORMATION_NOT_SUPPORTED',

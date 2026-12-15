@@ -16,7 +16,8 @@ from .compact_study import digest
 from .joint_reading import Claim, Design, Strict
 from . import clarification_gaps, network_evidence, source_revision
 from .source_revision import check_revision, split_replies
-from .observed_records import open_record_facts
+from .observed_records import open_record_facts, TreatmentRecord
+from . import network_reply_dependencies as dependencies, local_mean_scope
 
 VERSION = 'local-network-clarification/2'
 Timing = Literal['PLANNED', 'RECORDED', 'UNRESOLVED', 'NOT_UPDATED']
@@ -36,6 +37,7 @@ class Update(Strict):
     information: list[Claim[local.Information]] | None
     record_timing: Timing
     record_facts: list[RecordFact] = Field(default_factory=list)
+    attainable_sources: dict[str,str] = Field(default_factory=dict)
 
 
 class IndependentCheck(Strict):
@@ -121,7 +123,7 @@ def _reviewed_fields(previous, reading, audit, entry, questions, fields):
     """A partial reply needs an independently checked one-to-one field inventory."""
     proposed = _proposed(reading, audit)
     _require(set(proposed) == set(fields))
-    return clarification_gaps.reviewed_questions(previous, reading, proposed, entry, questions)
+    return clarification_gaps.reviewed_questions(previous, reading, proposed, entry, questions,audit=audit)
 
 
 def attach_seed(case, report, reading, audit, handoff, *, enabled=False):
@@ -186,6 +188,14 @@ def _read_request(case, context, seed, fields):
         schema['$defs']['RecordFact']['properties']['field']['enum'] = list(record_paths)
     else:
         schema['properties'].pop('record_facts')
+    choices=dependencies.offered_references(seed['reading']) if 'design' in fields else {}
+    if choices:
+        schema['properties']['attainable_sources']=dict(type='object',additionalProperties=False,
+            properties={k:dict(type='string',enum=refs) for k,refs in choices.items()},
+            description='For a design reply only, name the original citations for sources that '
+                        'explicitly give every attainable mean. Otherwise return {}. '+local_mean_scope.RULE)
+    else:
+        schema['properties'].pop('attainable_sources')
     schema['$defs'] = _reachable_definitions(schema['properties'], schema['$defs'])
     prior = seed['reading']
     body = dict(binding=seed['binding'], scope_binding=route.binding(case),
@@ -236,6 +246,22 @@ def _ids(evidence):
     return {e['source_id'].split('#L')[0] for e in evidence}
 
 
+def _fact_slot(record, key):
+    obs = record['value']['observation']
+    if key.startswith('treatment_record.'):
+        return obs['treatment_record'], key.split('.')[1]
+    return obs, key
+
+
+def _fill_fact(record, key, value):
+    slot, name = _fact_slot(record, key)
+    _require(slot[name] is None and type(value) is bool)
+    slot[name] = value
+    if key.startswith('treatment_record.'):
+        obs = record['value']['observation']
+        obs['treatment_matches_definition'] = TreatmentRecord.model_validate(slot).decision()
+
+
 def _apply_facts(prior, revised, facts, reply_ids):
     """Use existing records in place. The model cannot replace a roster or scope."""
     paths = _record_paths(prior)
@@ -244,11 +270,11 @@ def _apply_facts(prior, revised, facts, reply_ids):
         path = patch.field
         _require(path in paths and path not in seen)
         seen.add(path)
-        _, index, _, key = path.split('.')
+        _, index, _, key = path.split('.', 3)
         dst = revised['information'][int(index)]
         evidence = patch.fact.model_dump(mode='json')['evidence']
         _require(_ids(evidence).intersection(reply_ids))
-        dst['value']['observation'][key] = patch.fact.value
+        _fill_fact(dst, key, patch.fact.value)
         dst['evidence'].extend(e for e in evidence if e not in dst['evidence'])
     return _record_delta(paths, seen)
 
@@ -261,13 +287,13 @@ def _check_facts(prior, revised, filled, reply_ids):
     for path, question in paths.items():
         if question not in filled and path not in filled:
             continue
-        _, index, _, key = path.split('.')
+        _, index, _, key = path.split('.', 3)
         src, dst = revised['information'][int(index)], records[int(index)]
-        val = src['value']['observation'][key]
+        slot, name = _fact_slot(src, key)
+        val = slot[name]
         if val is None:
             continue
-        _require(type(val) is bool)
-        dst['value']['observation'][key] = val
+        _fill_fact(dst, key, val)
         refs = src['evidence']
         _require(refs[:len(dst['evidence'])] == dst['evidence']
                  and _ids(refs).intersection(reply_ids))
@@ -350,15 +376,20 @@ def _apply(case, context, seed, fields, reply_ids, raw):
             if reply['source_id'] in record_ids:
                 revised['material_notes'].append(dict(kind='DATA_DESCRIPTION',
                     statement=reply['text'], evidence=[dict(source_id=reply['source_id'],quote=reply['text'])]))
+    dependencies.select_references(seed['reading'],revised,update.attainable_sources)
     checked = local.inspect(case, revised)
-    changes = _changes(seed['reading'], checked, filled, reply_ids)
+    dependencies.project(seed['reading'],checked,reply_ids,update.record_timing)
+    changes = _changes(seed['reading'], checked, filled, reply_ids, timing=update.record_timing)
     return checked, scope, update.record_timing, changes, filled
 
 
-def _changes(prior, revised, filled, reply_ids=()):
+def _changes(prior, revised, filled, reply_ids=(), *, timing=None):
     opened = set(_open_fields(prior))
     _require(filled and len(set(filled)) == len(filled)
              and set(filled) <= opened.union(_record_paths(prior)))
+    derived=[]
+    if timing is not None:
+        revised,derived=dependencies.changes(prior,revised,filled,reply_ids,timing)
     allowed = {(name,) for name in filled if '.' not in name} | {('material_notes',)}
     if any(f.startswith('information.') for f in filled):
         _check_facts(prior, revised, filled, reply_ids)
@@ -367,23 +398,35 @@ def _changes(prior, revised, filled, reply_ids=()):
         _require(revised['study']['value']['regime'] == 'EXPERIMENTAL')
         allowed.update({('study', 'value', 'regime'), ('study', 'evidence')})
     _require(set(_open_fields(revised)) == opened - set(filled))
-    return check_revision(prior, revised, allowed)
+    return check_revision(prior, revised, allowed)+derived
 
 
 def reconstruct_changes(prior, revised, replies, receipt):
     """Replay grants access only to design or records that were actually missing."""
     _require(receipt['reply_source_ids'] == [s['source_id'] for s in replies]
              and prior['family']['value'] == local.FAMILY)
-    return _changes(prior, revised, receipt['fields'], receipt['reply_source_ids'])
+    changes=_changes(prior,revised,receipt['fields'],receipt['reply_source_ids'],
+                     timing=receipt['record_timing'] if 'dependent_fields' in receipt else None)
+    _require(dependencies.review_fields(changes)==receipt.get('dependent_fields',[]))
+    return changes
 
 
-def _audit_request(request, context, scope, fields):
+def _audit_request(request, context, scope, fields, dependent=()):
     request = route.scoped_audit(request, scope, context)
     body = json.loads(request['user_prompt'])
     schema = body['output_schema']
     schema['properties']['reply_check'] = IndependentCheck.model_json_schema()
     schema['required'].append('reply_check')
     body['updated_fields'] = fields
+    if dependent:
+        body['dependent_fields_for_independent_review']=dependent
+        request=dict(request,system_prompt=request['system_prompt']+"""
+Review each dependent field anew. A complete same-round pairing of records alone is
+PAIRED_RECORDS, not a decision to adopt consistency. Verify the reply citation and
+the outcome definition. If the reply also explicitly asserts consistency or changes
+any premise, flag the change. For computed indices require the original source to
+supply every attainable mean. A lottery only describes what can occur.
+""")
     body['reply_source_ids'] = context['reply_source_ids']
     return dict(request, user_prompt=json.dumps(body, ensure_ascii=False),
                 system_prompt=request['system_prompt'] + """
@@ -447,8 +490,45 @@ def validate(case, report):
             _require(digest(receipt) == report['condition_review']['network_update_sha256'])
         check = IndependentCheck.model_validate(receipt['check'], strict=True)
         _verify_check(check, ids, receipt['fields'], entry['audit'], receipt['record_timing'],pending)
+        dependencies.verify(receipt.get('dependent_fields',[]),entry['reading'],entry['audit'])
     except (_FullRead, KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:
         raise ValueError('NETWORK_CLARIFICATION_EVIDENCE_CHANGED') from exc
+
+
+def _unverified_draw(case, base, revised, response, check):
+    """Hold a fully cited reply that fails the program's independent design check.
+
+    Both the reader and reviewer already used the whole reply. Asking them
+    to issue a fresh draft and repeat the exact claim cannot establish the
+    missing source evidence. This path can only withhold a result.
+    """
+    from cfm_id import joint_natural_entry as flow
+    from . import design_scope_audit
+    try:
+        audit = local.check_audit_current(case, revised, response)
+        objections = [(f['field'], f['verdict']) for f in audit['findings'] if f['verdict'] != 'MATCH']
+        scope = audit['design_scope']
+        if (objections != [('design', 'READING_ERROR')]
+                or scope['basis'] != 'EXPLICIT_JOINT_RULE' or scope['rule'] != 'INDEPENDENT_UNITS'
+                or scope.get('assignment_table') or scope.get('missing_parameter')
+                or design_scope_audit.KINDS.get(revised['design']['value']['kind']) != scope['rule']):
+            return None
+        # Incomplete quotations can still be repaired in the ordinary flow.
+        finding = next(f for f in response['findings'] if f['field'] == 'design')
+        for refs in (revised['design']['evidence'], scope['evidence'], finding['evidence']):
+            ids = check.reviewed_reply_ids
+            if {source_revision.reply_owner(case, ref['source_id'], ids) for ref in refs
+                    if ref['source_id'].split('#L')[0] in ids} != set(ids):
+                return None
+        result = flow.base(base, case, revised, audit)
+    except (_FullRead, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return None
+    result['joint_entry'].update(unapproved_network_check=check.model_dump(),
+        attempts=[dict(reading=revised, audit=audit)],
+        unresolved_source_findings=[f for f in audit['findings'] if f['verdict'] != 'MATCH'])
+    return flow.stop(result, 'READING_RECHECK_REQUIRED', 'SOURCE_AUDIT_FAILED',
+        'We could not verify that the draws were independent across units. No result was issued.'
+        if case.get('response_language') == 'en' else '暂时无法核实各对象是否独立抽签，未计算结果。')
 
 
 def resume(case, context, seed, network, call):
@@ -472,6 +552,7 @@ def resume(case, context, seed, network, call):
     raw = call(_read_request(case, context, seed, fields), 'joint_network_update_read')
     try:
         revised, scope, timing, changes, filled = _apply(case, context, seed, fields, ids, raw)
+        dependent=dependencies.review_fields(changes)
         remaining = [k for k in fields if k not in filled]
         pending = None
         if remaining:
@@ -486,11 +567,16 @@ def resume(case, context, seed, network, call):
     except (_FullRead, ValueError, KeyError, TypeError, IndexError):
         return None
 
+    checked_design = None
+
     def check_response(audit):
+        nonlocal checked_design
         check = IndependentCheck.model_validate(audit.pop('reply_check'), strict=True)
         check = check.model_copy(update={'reviewed_reply_ids':[
             source_revision.reply_owner(case, ref, ids) for ref in check.reviewed_reply_ids]})
         _verify_check(check, ids, filled, audit, timing, remaining)
+        if not remaining and filled == ['design']:
+            checked_design = (deepcopy(audit), check)
         return check
 
     base = source_revision.base_report(case, seed, version=seed['direct_version'],
@@ -502,12 +588,13 @@ def resume(case, context, seed, network, call):
         report, check = source_revision.audited_update(
             case, revised, call, pending=pending, audit_stage='joint_network_update_audit',
             prepare=lambda bounded: entry.prepare(case, base, bounded),
-            audit_request=lambda request: _audit_request(request, context, scope, filled),
+            audit_request=lambda request: _audit_request(request, context, scope, filled,dependent),
             check_response=check_response)
         report['network_update'] = dict(version=VERSION, previous_case_sha256=context['previous_case_sha256'],
             revision_version=source_revision.VERSION,
             previous_reading_binding=context['previous_reading_binding'], reply_source_ids=ids,
-            fields=filled, record_timing=timing, check=check.model_dump(), evidence_sha256=_evidence(case, report))
+            fields=filled, dependent_fields=dependent, record_timing=timing,
+            check=check.model_dump(), evidence_sha256=_evidence(case, report))
         if pending is None:
             entry.bind_review(report)
         else:
@@ -522,4 +609,6 @@ def resume(case, context, seed, network, call):
             return None
         return report
     except _FullRead:
+        if checked_design is not None:
+            return _unverified_draw(case, base, revised, *checked_design)
         return None

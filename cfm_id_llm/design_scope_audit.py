@@ -11,6 +11,7 @@ import re
 from typing import Literal
 from pydantic import Field, model_serializer
 from .joint_reading import Strict, Citation, resolve_evidence, sources, check_citations
+from .fact_evidence import agreed_spans
 
 VERSION = 'network-design-source-audit/1'
 QUESTION = '这些对象是各自独立抽签，还是先定总名额、分组抽签，或使用其他规则？请说明实际方式；尚未确定也可以直接说。'
@@ -71,6 +72,41 @@ def applies(reading):
 _DRAW = r"(?:assign(?:ed|ment|ments|ing)?|randomi[sz]\w*|draws?|drawn|drew|Bernoulli|coins?|toss\w*)"
 _UNIT = r"(?:each|every|per)\s+([a-z][a-z-]{1,32})\b"
 _ALLOCATION_EVENT = r'(?:(?:fair )?coin (?:toss|flip)|(?:random )?(?:draw|assignment))'
+_NON_UNIT = frozenset(('outcome', 'result', 'score', 'factor', 'feature', 'covariate',
+                       'characteristic', 'chance', 'probability', 'rate', 'forecast'))
+# Both arguments of an independence statement must be allocation events.
+# Parse the owner and the event separately. A different owner's *result*,
+# a different unit of assignment or a different event cannot fill this slot.
+_OWNER = r'[a-z][a-z-]+(?: [a-z][a-z-]+){0,2}'
+_EVENT = rf'(?:{_ALLOCATION_EVENT}|(?:random )?lottery)'
+_OWNED_EVENT = re.compile(
+    rf"(?:each|every) (?P<owner>{_OWNER})'s (?P<event>{_EVENT})"
+    rf"|(?:the )?(?P<what>{_EVENT}) (?:for|of) (?:each|every) (?P<unit>{_OWNER})")
+
+
+def _plural(phrase):
+    if re.search('[^aeiou]y$', phrase):
+        return phrase[:-1]+'ies'
+    return phrase+('es' if phrase.endswith(('s', 'x', 'z', 'ch', 'sh')) else 's')
+
+
+def _same_event_across_units(subject, complement):
+    """Require matching unit and event on both sides of a universal statement."""
+    match = _OWNED_EVENT.fullmatch(subject)
+    if not match:
+        return False
+    unit = match['owner'] or match['unit']
+    event = match['event'] or match['what']
+    if _NON_UNIT.intersection(unit.split()):
+        return False
+    plural_owner, plural_event = _plural(unit), _plural(event)
+    # Require the other assignments collectively. A single pair, a
+    # qualification or an exception cannot establish the whole rule.
+    return bool(re.fullmatch(
+        rf"(?:(?:all )?(?:the )?other {plural_owner}' {plural_event}"
+        rf"|(?:the )?{plural_event} (?:of|for) (?:all )?(?:the )?other {plural_owner})", complement))
+
+
 _PER_UNIT_ALLOCATION = re.compile(
     rf'(?:each|every) (?:(?:{_ALLOCATION_EVENT})(?: is| was)?|'
     rf'(?P<unit>[a-z][a-z-]+) (?:gets|got|has|had|receives|received|is given|was given) '
@@ -86,14 +122,28 @@ _SEPARATE_LOTTERIES = re.compile(
     r'(?:(?:its|their) own |an )independent (?:random )?lottery'
     r'(?=$|,| (?:each|every|on|at|for|to|with|daily|weekly|monthly|per)\b)|'
     r'\blotteries (?:are|were) (?:mutually )?independent (?:of|from) (?:each other|one another)\b')
-_COORDINATED_DRAWS = re.compile(
-    r'(?:(?:all )?(?:the |these |our )?)(?:(?:random |treatment )?assignments|'
-    r'(?:random )?draws|(?:coin )?(?:flips|tosses)) (?:are|were) '
-    r'(?:mutually )?independent (?:of|from) (?:each other|one another)'
-    r',? (?:and|as well as) (?:of|from) (?P<object>[a-z][a-z \'-]*)')
+_RECIPROCAL = re.compile(
+    r'(?:all )?(?:the |these |our )?(?P<event>(?:random |treatment )?assignments|'
+    r'(?:random )?draws|(?:coin )?(?:flips|tosses)|coins|lotteries) (?:are|were) '
+    r'(?:mutually )?independent,? (?P<both>both )?(?:of|from) (?:each other|one another)'
+    r'(?:,? (?:and|as well as) (?:of|from) (?P<object>[a-z][a-z \x27-]*))?')
+_LIMIT = re.compile(r'\b(?:unless|but|except|only|provided|conditional|quota|within|'
+                    r'subject|however|dependent|correlated|constrained|linked|pooled|shared)\b')
 
 
-def _coordinated_draws(text):
+def _per_unit_coin(previous):
+    """Resolve a physical coin to an allocation event in the same citation."""
+    clause = ' '.join(previous.split())
+    if _LIMIT.search(clause) or _DENIAL.search(clause.replace(' whether ', ' ', 1)):
+        return False
+    match = re.fullmatch(
+        r'(?:a|one) (?:fair )?coin(?: (?:toss|flip))? (?:at|for|in) (?:each|every) '
+        r'(?P<unit>[a-z-]+(?: [a-z-]+){0,2}) (?:decides?|decided|determines?|determined|'
+        r'is used to decide|was used to decide) (?:whether|which|who) [a-z \x27-]+', clause)
+    return bool(match and not _NON_UNIT.intersection(match['unit'].split()))
+
+
+def _coordinated_draws(text, previous=''):
     """The first complement must say *which draws* are independent.
 
     In 'draws were independent of one another and of what demand would be',
@@ -122,16 +172,19 @@ def _coordinated_draws(text):
                 r'(?: for [a-z -]+)?', main) or _DENIAL.search(main):
             return False
         rest = pair['rest']
-        if re.search(r'\b(?:unless|but|except|only|provided|conditional|quota|within|'
-                     r'subject|however|dependent|correlated|constrained|linked)\b', rest):
+        if _LIMIT.search(rest):
             return False
         rest = re.sub(r'\b((?:how|what|which) [a-z \x27-]+?)would\b', r'\1', rest, count=1)
         return not _DENIAL.search(rest)
-    match = _COORDINATED_DRAWS.fullmatch(text)
+    match = _RECIPROCAL.fullmatch(text)
     if not match:
         return False
+    if match['event']=='coins' and not _per_unit_coin(previous):
+        return False
     obj = match['object']
-    if re.search(r'\b(?:except|unless|but|only|within|subject|however|quota|conditional|provided)\b', obj):
+    if not obj:
+        return not match['both']
+    if _LIMIT.search(obj):
         return False
     if obj.startswith(('how ', 'what ', 'which ')):
         obj = re.sub(r'\bwould\b', '', obj, count=1)
@@ -144,10 +197,22 @@ def _english_draw_anchor(quote):
     for sentence in re.split(r"(?<!\d)\.|\.(?!\d)|[;\n。；!]", quote.lower()):
         text = sentence.strip()
         prior, previous = previous, text
-        if _coordinated_draws(text):
+        if _coordinated_draws(text, prior):
             return True
+        # Independence of physical objects is not an allocation rule.
+        # Do not let an unbound or qualified assertion take the fallback.
+        if re.match(r'^(?:all )?(?:the |these |our )?coins (?:are|were)\b', text):
+            continue
         if not re.search(r'\bindependent(?:ly)?\b', text) or '?' in text or _DENIAL.search(text):
             continue
+        # A failed reciprocal test must not fall through to the unqualified
+        # verb shortcut, e.g. "independent, both of demand and of staffing".
+        if re.search(r'\bindependent(?:ly)?(?:,\s*|\s+both\s+)(?:both )?(?:of|from)\b', text):
+            continue
+        pair = re.fullmatch(r'(.+?) (?:is|was) (?:mutually )?independent (?:of|from) (.+)',
+                            ' '.join(text.replace('’', "'").split()))
+        if pair and _same_event_across_units(*pair.groups()):
+            return True
         if (_SEPARATE_LOTTERIES.search(text)
                 and not re.search(r'\b(?:except|unless|but|only|within|subject|however|quota|conditional|'
                                   r'provided|linked|pooled|correlated|shared|dependent)\b', text)):
@@ -175,14 +240,13 @@ def _english_draw_anchor(quote):
             # A chance per unit or independence from outcomes does not suffice.
             if re.fullmatch(r'(?:all )?(?:the )?others', other):
                 event = _PER_UNIT_ALLOCATION.fullmatch(' '.join(part.split()))
-                if event and event['unit'] not in {
-                        'outcome','result','score','factor','feature','covariate','characteristic'}:
+                if event and event['unit'] not in _NON_UNIT:
                     return True
             for noun in re.findall(r'\b'+_UNIT, unit_scope):
-                if noun in {'outcome','result','score','factor','feature','covariate','characteristic'}:
+                if noun in _NON_UNIT:
                     continue
-                plural = noun[:-1]+'ies' if noun.endswith('y') else noun+'s'
-                if other.removeprefix('all ') in ('the other '+plural, 'other '+plural, 'the other '+noun+'es', 'other '+noun+'es'):
+                plural = _plural(noun)
+                if other.removeprefix('all ') in ('the other '+plural, 'other '+plural):
                     return True
             continue
         # No object of "independent" given. Require an actual allocation verb
@@ -204,8 +268,9 @@ _CARDINALS = {word: value for value, word in enumerate((
 _CARDINALS.update(thirty=30, forty=40, fifty=50, sixty=60, seventy=70, eighty=80, ninety=90)
 _COUNT = r'(?:[1-9]\d{0,5}|' + '|'.join(_CARDINALS) + r')'
 _RATIO_SEP = r'(?:\s*/\s*|\s+(?:in|out of)\s+|-in-|-out-of-)'
-_RATE = (rf'(?P<p>\d{{1,3}}(?:\.\d+)?\s*(?:%|percent)|0\.\d+|'
-         rf'{_COUNT}{_RATIO_SEP}{_COUNT})\s+(?:chance|probability)\b')
+_NUMBER = (rf'(?P<p>\d{{1,3}}(?:\.\d+)?\s*(?:%|percent)|0\.\d+|'
+           rf'{_COUNT}{_RATIO_SEP}{_COUNT})')
+_RATE = _NUMBER + r'\s+(?:chance|probability)\b'
 _RATE_MARKER = re.compile(r'(?<![\w/.-])' + _RATE, re.I)
 _CHANCE = r'(?:with|at)\s+(?:an?\s+)?' + _RATE
 
@@ -245,6 +310,39 @@ _UNSETTLED = re.compile(
     r"|n['’]t\b|\bindependent(?:ly)?\s+(?:of|from)\b", re.I)
 
 
+# A number qualifying an *allocation event* is a parameter of that
+# event. Check it against the entire design, even if a less specific
+# independence anchor would otherwise succeed.
+_RATED_EVENT = rf'independent\s+{_NUMBER}\s+{_EVENT}\b'
+_EVENT_CLAIM = re.compile(
+    rf'(?P<owner>{_EACH})\s+(?:gets|got|has|had|receives|received|is given|was given) '
+    rf'(?:(?:its|their) own |an ){_RATED_EVENT}(?: for (?P<item>{_ITEM}))?'
+    r'(?:, unrelated to (?P<outcome>(?:whether|how|what|which) [a-z \x27-]+))?', re.I)
+
+
+def _agrees_with_draw(reading, text, chance):
+    event = _EVENT_CLAIM.fullmatch(text)
+    if (not event or _LIMIT.search(text.lower()) or _UNSETTLED.search(text)
+            or _NON_UNIT.intersection(event['owner'].lower().split())):
+        return False
+    # An embedded question about potential outcomes is not uncertainty
+    # about the lottery. Do not strip a qualification on the draw itself.
+    main = text.split(',', 1)[0]
+    tail = (event['outcome'] or '').lower().removeprefix('whether ')
+    if _DENIAL.search(main) or _DENIAL.search(re.sub(r'\bwould\b', '', tail, count=1)):
+        return False
+    if event['item']:
+        study = reading['study']['value']
+        words = set(event['item'].lower().split()) - {'a', 'an', 'the'}
+        if (not words or not words.issubset(re.findall(r'[a-z-]+', study['treatment'].lower()))
+                or words.intersection(re.findall(r'[a-z-]+', study['outcome'].lower()))):
+            return False
+    try:
+        return 0 < chance < 1 and _exact_chance(event['p']) == chance
+    except (ValueError, ZeroDivisionError):
+        return False
+
+
 def _corroborated_allocation(case, reading, scope, finding):
     """Never infer an assignment law from a marginal or from model text."""
 
@@ -265,13 +363,20 @@ def _corroborated_allocation(case, reading, scope, finding):
         return False
     # An independent audit and the reader must cite the same original
     # sentence's source. A statement written by either model cannot qualify.
-    ids = {x['source_id'] for x in design['evidence']} & {x['source_id'] for x in finding['evidence']}
+    spans = agreed_spans(sources(case), design, finding, scope)
+    decorated = [' '.join(sentence.split()) for evidence in scope['evidence']
+                 for sentence in re.split(r'(?<!\d)\.|\.(?!\d)|[;\n。；!]', evidence['quote'])
+                 if re.search(_RATED_EVENT, sentence, re.I)]
+    if decorated:
+        return (all(spans.get(e['source_id']) == e['quote'] for e in scope['evidence']
+                    if re.search(_RATED_EVENT, e['quote'], re.I))
+                and all(_agrees_with_draw(reading, text, next(iter(probabilities))) for text in decorated))
     study = ((reading.get('study') or {}).get('value') or {})
     treatment = (study.get('treatment') or '').lower()
     labels = set(re.findall(r'[a-z-]+', treatment))
     outcomes = set(re.findall(r'[a-z-]+', (study.get('outcome') or '').lower()))
     for evidence in scope['evidence']:
-        if evidence['source_id'] not in ids:
+        if spans.get(evidence['source_id']) != evidence['quote']:
             continue
         for sentence in re.split(r'(?<!\d)\.|\.(?!\d)|[;\n。；!]', evidence['quote']):
             text = ' '.join(sentence.split())
@@ -422,7 +527,8 @@ def check(case, reading, audit, version, raw, *, current=False):
         elif not scope['evidence']:
             error = '联合抽签规则缺少原文依据。'
         elif (scope['rule'] == 'INDEPENDENT_UNITS' and not table_ok
-              and not explicit_independence(scope['evidence'])
+              and (any(re.search(_RATED_EVENT, e['quote'], re.I) for e in scope['evidence'])
+                   or not explicit_independence(scope['evidence']))
               and not _corroborated_allocation(case, reading, scope, finding)):
             error = '所引原文未明确对象间独立抽签；各自概率或与潜在结果独立不能替代。重新核对联合规则，不从候选倒填。'
         elif gap:

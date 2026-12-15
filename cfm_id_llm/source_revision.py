@@ -176,6 +176,14 @@ def continuation(case, previous_case, report, *, guarded_updates=False):
         return None
     try:
         entry = report['joint_entry']
+        # A reply about which act is intended may change the estimand and
+        # the relevant population. Never lock in the prior proposed target.
+        if entry.get('intervention_alignment',{}).get('status') not in (None,'ALIGNED'):
+            return None
+        # A question may have been authorized while the outcome itself
+        # was disputed. Do not bind the next read to that rejected study.
+        if any(f.get('verdict')=='READING_ERROR' for f in (entry.get('audit') or {}).get('findings',[])):
+            return None
         previous_digest = digest(previous_case)
         added = case['sources'][len(previous_case['sources']):]
         ids = [s['source_id'] for s in added]

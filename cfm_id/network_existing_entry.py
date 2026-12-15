@@ -6,13 +6,14 @@ the native library before its finite-mixture constructor can receive them.
 from copy import deepcopy
 from fractions import Fraction as F
 from cfm_id_llm import network_existing_reading as reader
+from cfm_id_llm import policy_source_gaps
 from cfm_id_llm.network_evidence import PERIOD_CODE
 from cfm_id_llm.compact_study import digest
 from . import joint_natural_entry as workflow
 from .native_evidence import payload
 from .local_observation_contract import observed_operator,information_basis,bounded_mean_basis,policy_mean_scope
 from . import condition_decisions, responsive_policy_bounds as responsive
-from . import whole_assignment
+from . import whole_assignment, policy_requirements
 from . import network_mean_outer_entry as mean_outer
 
 FAMILIES=('NETWORK_FINITE_POLICY','NETWORK_OBSERVATIONAL_POLICY')
@@ -85,23 +86,27 @@ def gaps(r):
         from cfm_id_llm.source_gap_review import declaration_gaps
         return declaration_gaps(e['reading'],e.get('unhandled_declarations',[]),
             reason,r.get('clarification_questions',[]))
-    if not r.get('clarification_questions'):return {}
-    return {k:dict(candidate=e['reading'].get(k),reason_code=e.get('reason_code'),
-        proposed_questions=r['clarification_questions']) for k in e.get('missing_fields',[])}
+    questions=r.get('clarification_questions')
+    if not questions:return {}
+    fields=e.get('missing_fields',[])
+    paired=reason=='NETWORK_INFORMATION_REQUIRED' and len(questions)==len(fields)
+    proposed={k:dict(candidate=e['reading'].get(k),reason_code=reason,
+        proposed_questions=questions[i:i+1] if paired else questions) for i,k in enumerate(fields)}
+    if reason=='TARGET_DATA_SCOPE_REQUIRED':
+        return policy_source_gaps.with_plan_gaps(e['reading'],proposed)
+    return proposed
 
 
 def plan(case,r):
     e=r['joint_entry'];s=e['reading'];family=s['family']['value'];e['operation']=family
     if family not in FAMILIES:return workflow.stop(r,'UNSUPPORTED','NETWORK_TARGET_NOT_CONNECTED','原问题不是本入口的完整政策均值，未改写原目标。')
     st=s['study']['value'];net=s['network']['value'];t=s['target']['value'];info=s['information']['value']
-    required=['consistency','fixed_network','finite_means',
-        'randomization' if family=='NETWORK_FINITE_POLICY' else 'full_vector_exchangeability']
-    whole = whole_assignment.candidate(case, s, e['audit'])
+    method = policy_requirements.resolve(case,e)
+    required = list(method.codes)
+    whole = method.randomized_whole
+    bounded = method.observational_bounds
     if whole:
         e['operation'] = whole_assignment.OPERATION
-        required = ['consistency', 'finite_means', 'randomization']
-    if family=='NETWORK_FINITE_POLICY' and s['design'] and s['design']['value'] and s['design']['value']['kind']=='two_stage_quota_mixture_binary_v2_7':
-        required.append('first_stage_exclusion')
     cs={x['code']:x for x in s['conditions']}
     finite=cs.get('finite_means',{})
     scoped=condition_decisions.uses_current_scope(e) and condition_decisions.unasserted(finite)
@@ -115,28 +120,14 @@ def plan(case,r):
         if (e['audit'].get('network_premises') or {}).get(path)=='NOT_STATED':
             finite_basis=exact_policy_mean_basis(s,set(mean_nodes))
     if finite_basis:e['derived_conditions']=[dict(code='finite_means',**finite_basis)]
-    bounded = (family == 'NETWORK_OBSERVATIONAL_POLICY'
-               and st['outcome_kind'] in ('binary','continuous','count')
-               and cs.get('full_vector_exchangeability', {}).get('status') == 'NOT_ADOPTED')
     ranges = (s.get('outcome_bounds') or {}).get('value') or {}
     declared = any(row['range_basis'] != 'SAMPLE_EXTREMA' for row in ranges.get('ranges', []))
     if not bounded:
         from .point_outcome_domain import validate as validate_domain
         validate_domain(s)
-    if bounded:
-        required = ['consistency','fixed_network','finite_means']
-        # Only a verified enclosing interval may leave model completeness
-        # open. All other gates, including the list of extra restrictions,
-        # still run before projection. Never promote a refusal to unknown.
-        if not mean_outer.selected(e,s):
-            required.append(mean_outer.POLICY_CODE)
-        if st['outcome_kind'] != 'binary':
-            if t['quantity'] == 'DIFFERENCE' or len(t['components']) > 1:
-                return workflow.stop(r,'UNSUPPORTED','BOUNDED_FIXED_POLICY_REQUIRED',
-                                     '本产量界限路线适用于一张固定的完整排班表；已保留所问的政策。')
-            required.append('selection_on_potential_outcomes_allowed')
-        elif 'selection_on_potential_outcomes_allowed' in cs:
-            required.append('selection_on_potential_outcomes_allowed')
+    if bounded and st['outcome_kind'] != 'binary' and (t['quantity'] == 'DIFFERENCE' or len(t['components']) > 1):
+        return workflow.stop(r,'UNSUPPORTED','BOUNDED_FIXED_POLICY_REQUIRED',
+                             '本产量界限路线适用于一张固定的完整排班表；已保留所问的政策。')
     from .network_policy_population import contexts,validate as validate_population
     averaging=contexts(s)
     adaptive=responsive.arms(t)
@@ -166,16 +157,22 @@ def plan(case,r):
         validate_records(s)
     else:
         validate_population(s)
+    if method.needs_role_review:
+        return workflow.stop(r, 'READING_RECHECK_REQUIRED', 'POLICY_SCOPE_REVIEW_REQUIRED',
+            'The review still needs to check whether the study group, plans, assignment frequencies '
+            'or outcomes depend on the network. The original materials have been kept.'
+            if case.get('response_language')=='en' else
+            '还需核对研究对象、比较方案、分配频率和结果是否依赖关系网。已保留原材料。')
     missing={}
     if not st['treatment'] or not st['outcome'] or not st['period'] or not st['fixed_background'] or st['outcome_kind']=='unknown':
         missing['study']='请说明处理含义、结果、评价时期，以及本题固定的处理前背景。'
-    if not whole:
+    if method.uses_links:
         boundary=workflow.directed_network_stop(r,net)
         if boundary is not None:return boundary
         if not net['nodes'] or net['complete'] is not True or net['undirected'] is not True:
             missing['network']='关系表是否列全了本次对象之间的无向关系？'
     elif not net['nodes']:
-        missing['network']='Which units were in the draw?' if case.get('response_language')=='en' else '抽签时的完整名单有哪些对象？'
+        missing['network']='Which units belong to the study?' if case.get('response_language')=='en' else '研究的完整名单有哪些对象？'
     experimental=family=='NETWORK_FINITE_POLICY'
     if st['regime']=='UNKNOWN':
         missing['study']=('How were assignments made in the original study?'
@@ -212,13 +209,22 @@ def plan(case,r):
     if t['quantity']=='DIFFERENCE' and not t.get('reference_components'):missing['target']='第二端要比较哪份完整安排或哪些随机方案？'
     if not t['components'] or not t['weights']:
         missing['target']='请说明完整的使用方案、方案选择概率和参与平均的对象。'
+    if policy_source_gaps.missing_shares(t):
+        missing.setdefault('target','What chance does each plan have in the proposed draw?'
+            if case.get('response_language')=='en' else '新方案抽签时，每种安排各有多大机会被选中？')
     observed=observed_operator(info) if experimental else None
     if experimental and info['availability']=='FINITE_SAMPLE' and not observed:
         obs=info.get('observation') or {}
         if any(obs.get(k) is False for k in ('complete_assignment_recorded','outcomes_with_assignment','complete_outcome_recording')):
             return workflow.stop(r,'UNSUPPORTED','OBSERVATION_SCOPE_NOT_CONNECTED',
                 '已读到本题有未记录的处理或结果。当前完整观测分布接口不能直接使用这份记录；未把缺测对象视为已观测。')
-        missing['information']='请说明记录是否包含完整处理名单、哪些对象的结果有记录，以及处理编码的含义。这里不要求提供精确总体数值。'
+        from cfm_id_llm.observed_records import measurement_question, coverage_question
+        record_questions=[coverage_question(obs)]
+        if obs.get('treatment_matches_definition') is not True:
+            record_questions.append(measurement_question(obs))
+        if info['same_scope'] is not True or info['complete'] is not True:
+            record_questions.append('这份记录覆盖本次研究的哪些对象和安排？')
+        missing['information']=''.join(q for q in record_questions if q)
     if (info['availability']!='SYMBOLIC_POPULATION_OPERATOR' and not observed) or info['same_scope'] is not True or info['complete'] is not True:
         missing.setdefault('information','现有资料覆盖哪些对象和安排，是总体信息还是有限样本？')
     operators=('NODE_FULL_LAW','FULL_JOINT_LAW','ASSIGNMENT_NODE_MEANS','NODE_SIGNATURE_MEANS') if experimental else ('OBSERVATIONAL_ASSIGNMENT_NODE_CONDITIONAL_MEANS',)
@@ -254,7 +260,7 @@ def plan(case,r):
     # obligation. Explicit pending/declined/adopted claims keep their meaning;
     # unknown restrictions in remaining are still asked about.
     extras=[c for c in s['conditions'] if c['code'] not in required and c['code']!='mean_sufficiency'
-        and not (whole and c['code']=='fixed_network')
+        and not (not method.uses_links and c['code']=='fixed_network')
         and not (experimental and c['code']=='complete_bounded_model')
         and not (bounded and c['code']==mean_outer.POLICY_CODE and mean_outer.selected(e,s))
         and not (c['status']=='UNKNOWN' and c['code'] in NAMES)]+s['remaining']
@@ -451,11 +457,14 @@ def _execute(s,review,*,reviewed_entry=None):
                 derived=bounded_mean_basis(s,set(nodes))
         return Assumption(name=NATIVE.get(code,code),source='human_confirmation' if review['authority']=='EXTERNAL_RESEARCH_REVIEW' else 'demo_specification',confirmed=True,status='ADMITTED',
             evidence=[provenance,*([str(derived)] if derived else [cs[code]['statement'],*[x['quote'] for x in cs[code]['evidence']]])])
-    required=['consistency','fixed_network','finite_means','randomization' if experimental else 'full_vector_exchangeability']
-    assumptions=tuple(assumption(k) for k in required)
+    required=policy_requirements.point_codes(s)
+    if reviewed_entry is not None and not set(required)<=set(reviewed_entry['required_conditions']):
+        raise ValueError('NATIVE_POLICY_PREMISE_NOT_REVIEWED')
+    # Keep the native certificate order. The design precedes any stage assumption.
+    assumptions=tuple(assumption(k) for k in required if k!='first_stage_exclusion')
     if experimental:
         assumptions+=(Assumption(name='known_assignment_law',source='human_confirmation' if review['authority']=='EXTERNAL_RESEARCH_REVIEW' else 'demo_specification',confirmed=True,status='ADMITTED',evidence=[provenance,*[x['quote'] for x in s['design']['evidence']]]),)
-        if s['design']['value']['kind']=='two_stage_quota_mixture_binary_v2_7':assumptions+=(assumption('first_stage_exclusion'),)
+        if 'first_stage_exclusion' in required:assumptions+=(assumption('first_stage_exclusion'),)
     def target(component):
         return fixed_policy_target_from_context(study,tuple(component['assignment'][n] for n in nodes),
             unit_weights=tuple(t['weights'][n] for n in nodes),authority='HUMAN_CONFIRMED' if review['authority']=='EXTERNAL_RESEARCH_REVIEW' else 'TRUSTED_FIXTURE')

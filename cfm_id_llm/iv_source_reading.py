@@ -7,6 +7,24 @@ from . import joint_reading as shared
 from .joint_reading import Strict,Claim,Condition,MaterialNote
 from .source_interpretation import RULES as SOURCE_INTERPRETATION
 from .source_excerpts import Excerpt
+from .premise_basis import ACTUAL_OUTCOME, BasisChecks, Rule
+from . import record_scope, intervention_alignment
+
+
+_RECORD = record_scope.IV
+_RECORD_RULE = Rule(
+    'BINARY_OUTCOME_UNDER_ACTUAL_VALUES',
+    ('BINARY_ONLY', 'ACTUAL_VALUES_LOGGED_ONLY', 'OUTCOME_DOMAIN_UNSPECIFIED'),
+    'Check both the binary outcome definition and its correspondence to the actual '
+    'instrument AND actual treatment. ' + ACTUAL_OUTCOME +
+    ' Check the scope of the words describing the record. Cite both parts '
+    'in the finding, including the '
+    'original lines supporting the claim. A statement only about which values '
+    'were logged does not define what the outcome represents. The meaning of 0 '
+    'versus 1 is checked separately and may still be missing.',
+    require_source_spans=True, check_disputed_adoption=True)
+PREMISE_CHECKS = BasisChecks('iv_premises', 'iv-premises/1', 'IV_PREMISE',
+                             frozenset({'BINARY_IV'}), {_RECORD: _RECORD_RULE})
 
 # Keep the persisted Study shape. Only fresh readings must copy the source
 # labels. The scientific terms, target and codebook still need interpretation.
@@ -17,7 +35,10 @@ _LABEL = ('Copy the exact file column name when available, otherwise one short v
 
 class Study(Strict):
     population:str
-    period:str
+    period:str = Field(description=(
+        'Use the study period in the source. If only the outcome horizon is available, '
+        'preserve its original wording. A success threshold does not specify the date '
+        'of measurement. ' + shared.OUTCOME_WINDOW))
     context:str = Field(description=(
         'Use the study heading or short excerpts that specify the setting. Copy each '
         'excerpt exactly from study.evidence, one per line with no added words. '
@@ -69,11 +90,15 @@ class Reading(Strict):
     study:Claim[Study]
     target:Claim[Target]
     information:Claim[Information]
-    conditions:list[Condition]
+    conditions:list[record_scope.RecordCondition]
     remaining:list[Condition]
     material_notes:list[MaterialNote]=Field(default_factory=list)
 
 MODEL_SCOPE = """Read two independent facts: which cells are given, and what their codes mean.
+Keep the action the user asks about in target.description using their own verb. Keep the
+recorded act and column in study.treatment and its code. If these may be different stages,
+describe the gap without renaming the target or inventing a definition. A later answer can
+choose a different act. Treat that as a change of target and reconsider who and what it covers.
 Separate source labels from their interpretation. In study.value, context and the three
 variable labels are literal excerpts, even if the response language differs. Cite their
 lines, including any table header, in study.evidence. Put the business meanings of
@@ -114,13 +139,6 @@ A random toss deciding between the two actions can establish this without statin
 the exact odds. Do not assign equal odds, extend to an excluded subgroup, or infer
 support from seeing both codes, two conditional tables or observed counts.
 This concerns assignment, not whether participation changes.
-For consistency_and_binary_outcome check both that the outcome is binary and that
-the measured outcome is defined for the actual instrument and treatment received.
-An explicit definition of what an outcome entry represents counts as evidence,
-including when it applies to the whole row. A log of actual assignment and
-participation alone, a table layout or binary coding alone is insufficient.
-Not knowing which outcome code denotes the event does not undo a documented
-correspondence. Keep that mapping open separately until supplied.
 Do not treat an exhaustive list of table cells as an exhaustive list of restrictions.
 For every premise preserve uncertainty, explicit decisions, conflicts and their scope.
 Use UNKNOWN where evidence is missing. Eligibility for review is not approval."""
@@ -128,9 +146,10 @@ Use UNKNOWN where evidence is missing. Eligibility for review is not approval.""
 
 def contract():
     skill=files('cfm_id_llm').joinpath('resources/iv_source/SKILL.md').read_text('utf8')
-    return '\n'.join((skill,SOURCE_INTERPRETATION,MODEL_SCOPE))
+    return '\n'.join((skill,SOURCE_INTERPRETATION,MODEL_SCOPE,_RECORD+': '+_RECORD_RULE.meaning))
 def request(case,feedback=None):
     schema=shared.fragment_citation_schema(Reading.model_json_schema(),case)
+    record_scope.wire_schema(schema, _RECORD)
     schema['$defs']['Study']['required'].extend(('binary_coding_complete','outcome_event_code'))
     language=('\nExcept for literal excerpts, write the study, target, code meanings and condition statements in plain '
               'English. Cite the original sources without translating the evidence.' if case.get('response_language')=='en' else '')
@@ -163,6 +182,27 @@ def fields(s):
     out['coverage']=dict(candidate=s)
     return out
 def audit_request(case,s):
-    return shared.specialized_audit_request(case,s,field_catalog=fields(s),source_request=request(case))
-def check_audit(case,s,raw):return shared.check_audit(case,s,raw,field_catalog=fields(s))
+    audit=shared.specialized_audit_request(case,s,field_catalog=fields(s),source_request=request(case))
+    return intervention_alignment.augment(PREMISE_CHECKS.augment(audit,s),s)
+
+
+def check_audit(case,s,raw,*,current=False):
+    payload=dict(raw)
+    action=payload.pop(intervention_alignment.KEY,None)
+    basis=payload.pop(PREMISE_CHECKS.key,None)
+    audit=shared.check_audit(case,s,payload,field_catalog=fields(s),current=current)
+    audit=PREMISE_CHECKS.check(s,audit,basis,current=current)
+    try:
+        return intervention_alignment.check(case,s,audit,action,current=current)
+    except ValueError as exc:
+        if current and any(f['verdict']!='MATCH' for f in audit['findings']):
+            from .premise_basis import MissingCitation
+            raise MissingCitation('target_scope_crosscheck',audit,'IV_INTERVENTION') from exc
+        raise
+
+
+def check_audit_current(case,s,raw):
+    return check_audit(case,s,raw,current=True)
+
+
 binding=shared.binding

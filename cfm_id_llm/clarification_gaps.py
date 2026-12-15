@@ -6,14 +6,18 @@ from . import joint_reading, source_gap_review as gaps
 from .compact_study import digest
 
 
-def reviewed_questions(case, reading, proposed, entry, questions):
+def reviewed_questions(case, reading, proposed, entry, questions, *, audit=None):
     """Require one unambiguous, source-checked question per planned field."""
     checked = gaps.check(case, reading, proposed, entry['gap_reviews'][-1])
     rows = checked['findings']
+    from .observed_records import disputed_pairing
+    dispute=disputed_pairing(case,reading,audit,checked)
+    if dispute:
+        rows=[dispute]
     by_field = {row['field']: row['question'] for row in rows}
     if (entry['state'] != 'NEEDS_INPUT' or entry['reason_code'] != 'SOURCE_AMBIGUITY'
             or entry['input_diagnostics'] != rows or not rows
-            or any(r['cause'] not in ('MISSING_IN_SOURCE', 'EXPLICIT_UNKNOWN') for r in rows)
+            or (not dispute and any(r['cause'] not in ('MISSING_IN_SOURCE', 'EXPLICIT_UNKNOWN') for r in rows))
             or len(set(questions)) != len(rows) or len(questions) != len(rows)
             or set(questions) != set(by_field.values())):
         raise ValueError('AMBIGUOUS_CLARIFICATION_FIELDS')

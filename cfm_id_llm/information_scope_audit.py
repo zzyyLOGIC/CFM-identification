@@ -10,12 +10,15 @@ from typing import Literal
 from pydantic import Field
 from . import joint_reading as shared
 from .information_semantics import GUIDANCE, source_differences as differences, claim_conflicts
+from .observed_records import TreatmentRecord, record_claims
+from . import source_coverage
 
 VERSION = 'network-information-scope-audit/1'
 
 
 class Scope(shared.Strict):
     field: str
+    treatment_record: TreatmentRecord | None = None
     measurement: Literal['DIFFERENT_VARIABLE', 'MATCHES', 'UNKNOWN', 'CONFLICT'] | None = None
     nature: Literal['POPULATION', 'FINITE_SAMPLE', 'UNKNOWN']
     statistic: Literal['DISTRIBUTION', 'MEANS', 'RECORDS', 'OTHER', 'UNKNOWN',
@@ -27,10 +30,11 @@ class Scope(shared.Strict):
 
 
 def claims(reading):
-    info = reading.get('information')
-    if isinstance(info, list):
-        return {f'information.{i}': row for i, row in enumerate(info)}
-    return {'information': info} if info else {}
+    return dict(record_claims(reading))
+
+
+def _action_facts(claim):
+    return ((claim.get('value') or {}).get('observation') or {}).get('treatment_record')
 
 
 def _different(claim):
@@ -44,6 +48,22 @@ def augment_request(request, reading):
     scope_schema = Scope.model_json_schema()
     scope_schema.pop('$defs', None)  # Use the same restricted Citation schema.
     scope_schema['properties']['field']['enum'] = list(claims(reading))
+    records = [field for field, claim in record_claims(reading) if _action_facts(claim) is not None]
+    if records:
+        # Scope is embedded without its $defs. Use an inline schema for this pair.
+        scope_schema['properties']['treatment_record'] = TreatmentRecord.model_json_schema()
+        scope_schema['allOf'] = [{
+            'if': {'properties': {'field': {'enum': records}}},
+            'then': {'required': ['treatment_record']},
+            'else': {'not': {'required': ['treatment_record']}},
+        }]
+        request['system_prompt'] += (
+            '\nFor '+', '.join(records)+' independently report treatment_record from the '
+            'cited sources. Separate evidence of recording from what the labels mean. '
+            'The derived treatment_matches_definition alone cannot establish either fact. '
+            'Check linkage to the full assignment separately.\n')
+    else:
+        scope_schema['properties'].pop('treatment_record')
     family = reading.get('family')
     local = isinstance(family, dict) and family.get('value') == 'NETWORK_LOCAL_BUNDLE'
     statistic = scope_schema['properties']['statistic']
@@ -80,9 +100,6 @@ description separately from any objection to the proposed assignment law.
         minItems=len(claims(reading)), maxItems=len(claims(reading)))
     schema['required'] += ['information_scope_version', 'information_scopes']
     if local:
-        # Scope is a second description of the source. Ask for it before the
-        # verdict, so it isn't generated as a justification of that verdict.
-        # Only the wire order changes. Replays use the same schema and checks.
         props = schema['properties']
         props['missing_source_only'] = dict(type='boolean', description=(
             'True only for a coverage READING_ERROR whose sole correction is to append '
@@ -90,8 +107,6 @@ description separately from any objection to the proposed assignment law.
             'False for any other correction, uncertain omission or no error. '
             'A definition of how an observation is measured does not by itself '
             'establish a second data source.'))
-        props['findings'] = props.pop('findings')
-        schema['required'] = [key for key in props if key in schema['required']]
         request['system_prompt'] += """
 Write information_scopes from source_catalog before findings. Read the
 definition of a recorded outcome together with the description of the
@@ -105,6 +120,11 @@ from evidence of additional observed data or a plan to collect them. Cite the
 distinct data or collection claim if missing. Preserve both when supplied.
 Now compare the candidate against that inventory, including all omissions.
 """
+    # Both network readers independently describe the source before judging it.
+    request['system_prompt'] += source_coverage.offer(schema, reading)
+    props = schema['properties']
+    props['findings'] = props.pop('findings')
+    schema['required'] = [key for key in props if key in schema['required']]
     request['system_prompt'] += '''
 本次输出另含 information_scope_version 和 information_scopes，必须按 output_schema 填写。
 对每份 information 原材料，先独立描述资料本身，再核对候选，不能从候选 operator 倒填：
@@ -126,11 +146,14 @@ def check(case, reading, raw, field_catalog, *, current=False, bound_legacy_poli
     version = raw.pop('information_scope_version', None)
     scopes = raw.pop('information_scopes', None)
     addition = raw.pop('missing_source_only', False)
+    has_facts = source_coverage.KEY in raw
+    pending_facts = raw.pop(source_coverage.KEY, None)
     if not isinstance(addition, bool):
         raise ValueError('INVALID_SOURCE_ADDITION_FLAG')
     audit = shared.check_audit(case, reading, raw, field_catalog=field_catalog, current=current,
                               bound_legacy_policy=bound_legacy_policy)
-    if version is None and scopes is None and not current:
+    split_records = any(_action_facts(c) is not None for _, c in record_claims(reading))
+    if version is None and scopes is None and not current and not split_records and not has_facts:
         return audit  # Historical replay; new requests must use the new contract.
     if version != VERSION or not isinstance(scopes, list):
         raise ValueError('INFORMATION_SCOPE_AUDIT_REQUIRED: 按output_schema独立分解各份资料，不能省略。')
@@ -140,6 +163,13 @@ def check(case, reading, raw, field_catalog, *, current=False, bound_legacy_poli
     checked = []
     for raw_scope in scopes:
         scope = Scope.model_validate(raw_scope).model_dump(mode='json')
+        facts = _action_facts(info[scope['field']])
+        if facts is None:
+            if 'treatment_record' in raw_scope:
+                raise ValueError('UNEXPECTED_TREATMENT_RECORD_AUDIT')
+            scope.pop('treatment_record')
+        elif scope['treatment_record'] is None:
+            raise ValueError('TREATMENT_RECORD_AUDIT_REQUIRED')
         if 'measurement' not in raw_scope:
             scope.pop('measurement')
         if current and _different(info[scope['field']]) and not scope.get('measurement'):
@@ -151,6 +181,10 @@ def check(case, reading, raw, field_catalog, *, current=False, bound_legacy_poli
         checked.append(scope)
         value = info[scope['field']]['value']
         errors = differences(value, scope)
+        if facts is not None:
+            for name in ('recorded', 'matches'):
+                if facts[name] is not scope['treatment_record'][name]:
+                    errors.append('treatment_record.' + name)
         if value.get('operator')=='BINARY_RISK_BY_ASSIGNMENT' and not scope['evidence']:
             errors.append('逐安排结果概率需要独立来源依据')
         if current:
@@ -159,7 +193,8 @@ def check(case, reading, raw, field_catalog, *, current=False, bound_legacy_poli
                                            (scope['measurement'] == 'DIFFERENT_VARIABLE')):
             errors.append('recorded variable versus requested intervention')
         finding = next(f for f in audit['findings'] if f['field'] == scope['field'])
-        if errors and finding['verdict'] == 'MATCH':
+        if errors and (finding['verdict'] == 'MATCH' or (
+                facts is not None and finding['verdict'] == 'NEEDS_CLARIFICATION')):
             finding.update(verdict='READING_ERROR', question=None, evidence=scope['evidence'],
                 reason='来源分解与候选不一致（'+ '、'.join(errors)+'）；按原文重新读取，不把复核记录当作新增业务条件。')
     audit.update(information_scope_version=VERSION, information_scopes=checked)
@@ -171,4 +206,6 @@ def check(case, reading, raw, field_catalog, *, current=False, bound_legacy_poli
         if not isinstance(reading.get('information'), list) or not omissions:
             raise ValueError('SOURCE_ADDITION_REQUIRES_CITED_COVERAGE_ERROR')
         audit['missing_source_only'] = True
+    if has_facts:
+        audit = source_coverage.check(reading, audit, pending_facts)
     return audit

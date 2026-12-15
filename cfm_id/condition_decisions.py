@@ -97,6 +97,13 @@ def proposal(entry, code, records, scope):
                 'fixed_network':'FIXED_PRETREATMENT_NETWORK',
                 'finite_means':'TARGET_EVENT_MEANS'}.get(code,'ALL_COMPLETE_ASSIGNMENTS')
         elif any(c.get('all_assignments') is False for c in scoped):return None
+        elif (code=='consistency' and entry.get('condition_scope_version')==LOCAL_SCOPE_VERSION
+              and scope.get('target_indices') and all(
+                  (c.get('record_scope') or {}).get('subject')=='PAIRED_RECORDS'
+                  and c['record_scope'].get('actual')=='COMPLETE_ASSIGNMENT' for c in scoped)):
+            # A measurement join documents the actual round only. This is
+            # still a choice, not a declaration for every hypothetical plan.
+            scope=dict(scope,assignment_scope='OBSERVED_CONSISTENCY')
     title,explanation=EXPLANATIONS[code]
     return dict(code=code,label=title,quote='；'.join(c['statement'] for c in records if c.get('statement')),
         requires_choice=True,decision_origin='EXPLICIT_USER_CHOICE',

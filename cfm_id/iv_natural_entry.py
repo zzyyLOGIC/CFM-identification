@@ -1,11 +1,12 @@
 """Source-reviewed homepage adapter for the existing binary-IV research API."""
 from copy import deepcopy
 import re
-from cfm_id_llm import iv_source_reading as reader
+from cfm_id_llm import iv_source_reading as reader, intervention_alignment
 from cfm_id_llm.compact_study import digest
 from . import joint_natural_entry as workflow,iv_research,iv_route_contract as native
 from . import iv_sample_contract as sample_contract
 from . import source_condition_choices as choices
+from . import recorded_treatment
 
 OPERATION='BINARY_IV_SOURCE'
 LABELS={'instrument_independence':'工具分配与潜在处理和结果独立',
@@ -26,10 +27,64 @@ def proposed(case,draft):
                     case.get('business_question','')))
 
 def prepare(case,report,call,*,audited_prior=None):
-    report.setdefault('joint_entry',{})[choices.FLAG]=choices.VERSION
-    return workflow.prepare(case,report,call,reader_module=reader,planner=plan,gap_resolver=gaps,
+    report.setdefault('joint_entry',{})[choices.FLAG]=choices.IV_POINT_VERSION
+    result=workflow.prepare(case,report,call,reader_module=reader,planner=plan,gap_resolver=gaps,
                             audited_prior=audited_prior,
-                            exclusion=audited_exclusion)
+                            exclusion=audited_exclusion,diagnose_stop=_action_stop)
+    entry=result['joint_entry']
+    if entry.get('reason_code')=='SOURCE_AUDIT_FAILED':
+        detail=intervention_alignment.discrepancy_notice(case,entry.get('attempts',[]))
+        if detail:
+            entry['message']=detail['reason']
+            entry.setdefault('failure_details',[]).insert(0,detail)
+    return result
+
+
+def _measurement(case, check):
+    # The proposed calculation may name an action that has no column at all.
+    field=check.get('recorded')
+    if case.get('response_language')=='en':
+        return f'The file records “{field}”. ' if field else ''
+    return f'表中记录的是“{field}”。' if field else ''
+
+
+def _mismatch(case,check,audit):
+    issue=recorded_treatment.reviewed_difference(case,audit,check)
+    return issue['cause'],issue['reason'],dict(operation=OPERATION,intervention_alignment=check,
+                                              input_diagnostics=[issue])
+
+
+def _action_stop(case,r):
+    """Resolve the estimand before asking about assumptions or creating a problem."""
+    e=r['joint_entry']
+    s=e['reading']
+    if s['family']['value']!='BINARY_IV' or s['target']['value']['kind'] not in ('ATE','LATE'):
+        return None
+    check=intervention_alignment.compare(case,s,e['audit'])
+    if not check:
+        return None  # Already bound legacy reviews.
+    e.update(operation=OPERATION,intervention_alignment=check)
+    if check['status']=='ALIGNED':
+        return None
+    english=case.get('response_language')=='en'
+    if check['status']=='DIFFERENT':
+        reason,message,diagnostic=_mismatch(case,check,e['audit'])
+        e.update(diagnostic)
+        return workflow.stop(r,'UNSUPPORTED',reason,message)
+    if check['status']=='UNVERIFIED_FIELD':
+        return workflow.stop(r,'READING_RECHECK_REQUIRED','SOURCE_AUDIT_FAILED',
+            'The reviewed action could not be matched to the treatment column and its coding.'
+            if english else '复核时未能把所读到的行为与表中的字段和编码对应起来。')
+    if any(c['code'] in necessary_codes(s['target']['value']['kind']) and
+           c['status'] in ('NOT_ADOPTED','CONTRADICTED') for c in s['conditions']):
+        return None  # A rejected requirement still blocks this route.
+    message=('Which action do you want to compare?' if english else '请确认想比较的行为。')
+    question=_measurement(case,check)+('Do you mean the action recorded there, or a different '
+              'step? If it is a different step, where is it recorded?' if english else
+              '你想比较记录的行为，还是另一环节？如果是另一环节，哪一列记录了它？')
+    e['input_diagnostics']=[dict(field='target',cause='MISSING_IN_SOURCE',reason=message,
+                                 question=question,evidence=s['study']['evidence'])]
+    return workflow.stop(r,'NEEDS_INPUT','SOURCE_AMBIGUITY',message,[question])
 
 
 def necessary_codes(kind):
@@ -59,6 +114,10 @@ def audited_exclusion(case, s, audit):
             or any(findings.get(k,{}).get('verdict')!='MATCH'
                    for k in ('family','study','target','target_scope_crosscheck'))):
         return None
+    if intervention_alignment.unavailable_measurement(case, s, audit):
+        check=intervention_alignment.compare(case,s,audit)
+        if check and check['status']=='DIFFERENT':
+            return _mismatch(case, check, audit)
     # Never adjudicate an open choice or a conflict with another premise.
     if any(f['verdict']!='MATCH' and (f['verdict']!='READING_ERROR' or
             not (k=='coverage' or k.startswith(('material_notes.', 'remaining.', 'information'))))
@@ -78,6 +137,10 @@ def audited_exclusion(case, s, audit):
         return ('IV_PREMISE_NOT_ADOPTED', rejection_message(case,codes),
                 dict(operation=OPERATION,rejected_conditions=codes,
                      audited_stopping_conditions=deepcopy(rejected)))
+    if intervention_alignment.context_only_objection(s,audit):
+        check=intervention_alignment.compare(case,s,audit)
+        if check['status']=='DIFFERENT':
+            return _mismatch(case,check,audit)
 
 def gaps(r):
     e=r['joint_entry']
@@ -170,6 +233,8 @@ def plan(case,r):
     if rejected:
         e['rejected_conditions']=rejected
         return workflow.stop(r,'UNSUPPORTED','IV_PREMISE_NOT_ADOPTED',rejection_message(case,rejected))
+    stopped=_action_stop(case,r)
+    if stopped is not None:return stopped
     if not all(st.get(k,'').strip() for k in ('population','period','context','instrument','treatment','outcome')) or set(st['binary_coding'])!={'instrument','treatment','outcome'} or not all(v.strip() for v in st['binary_coding'].values()):
         missing['study']='请说明研究人群、评价时期，以及邀请或资格、实际接受服务、结果这三个变量各自0和1的含义。'
     english=case.get('response_language')=='en'
@@ -201,7 +266,10 @@ def plan(case,r):
                                 if english else '表格给出的是各组的确切概率，还是样本记录？')
     elif not sample and (info['kind']=='UNKNOWN' or info['complete'] is not True or info['same_scope'] is not True or len(info['cells'])!=8):
         missing['information']='请提供同一研究下，按工具两种状态分别列出的实际处理与结果的八格总体条件概率，并说明表格是否完整。'
-    required=[k for k in LABELS if k!='monotonicity_direction']
+    # Use the same scope for the provisional choices, the worksheet and
+    # its reconstruction after confirmation. Keep the audited reading intact.
+    requirements=choices.iv_requirements(e,e['reading'])
+    required=[k for k in LABELS if k in requirements and k!='monotonicity_direction']
     mono=cs['monotonicity_direction']['status']
     if t['kind']=='LATE' or mono=='ADOPTED':required.append('monotonicity_direction')
     elif mono in ('UNKNOWN','UNDECIDED'):missing['conditions']='本题是否采用无违背者条件：得到机会不会使原本愿意参加的人反而不参加？也可以明确不采用。'
@@ -242,6 +310,11 @@ def plan(case,r):
         e['missing_questions']=deepcopy(missing)
         return workflow.stop(r,'NEEDS_INPUT','IV_INFORMATION_REQUIRED','本题有具体信息需要补充。',list(missing.values()))
     event_note=_event_note(st,english)
+    if e.get('intervention_alignment'):
+        field=st['treatment']
+        coding=st['binary_coding']['treatment']
+        event_note=(f' This comparison uses “{field}” ({coding}).' if english else
+                    f' 此次比较使用“{field}”（{coding}）。')+event_note
     if sample:
         sample_contract.validate(s)
         e['problem']=dict(version=sample_contract.VERSION,reading_sha256=digest(s),output='SYMBOLIC_POPULATION_FUNCTIONAL')
@@ -274,6 +347,9 @@ def plan(case,r):
             return workflow.stop(r,'UNSUPPORTED','NO_POSITIVE_COMPLIER_MASS_LATE_UNDEFINED',message)
     items=[dict(code='target',label='本次比较的人群和方向',quote=t['description']+event_note),
         dict(code='information',label='总体概率及变量编码',quote='；'.join(info_row['quote'] for info_row in s['information']['evidence']))]
+    if 'complete_model' not in requirements:
+        items[1]['quote'] += (' This effect uses the stated conditions. The study does not say whether other restrictions exist.'
+                              if english else ' 本次按已列条件计算该人群的效果。材料未说明是否还有其他限制。')
     items += [dict(code=k,label=LABELS[k],quote=cs[k]['statement']) for k in required]
     sheet=dict(kind='joint_natural',items=items,case_sha256=digest(case),reading_binding=reader.binding(case,s),draft_sha256=r['draft_sha256'])
     sheet['reading_binding']=reader.binding(case,e['reading'])
@@ -287,6 +363,8 @@ def complete(case,report,review):
     s=reader.inspect(case,e['reading']);a=reader.check_audit(case,s,e['audit'])
     if any(f['verdict']!='MATCH' for f in a['findings']):raise ValueError('IV_SOURCE_NOT_REVIEWED')
     r=plan(case,workflow.base(report,case,s,a));current=r['joint_entry']
+    if current.get('intervention_alignment')!=e.get('intervention_alignment'):
+        raise ValueError('IV_INTERVENTION_CHANGED')
     if r.get('condition_review')!=report.get('condition_review') or current.get('problem')!=e.get('problem'):raise ValueError('IV_REVIEW_CHANGED')
     if workflow.record_review_decisions(r,review):return r
     prepared,pending=choices.iv_input(current,s,english=case.get('response_language')=='en')

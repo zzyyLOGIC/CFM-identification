@@ -298,6 +298,12 @@ def plan_validated(case,r):
     from .network_existing_entry import NAMES
     items=[dict(code='target',label='本次完整政策比较',quote=s['target']['value']['description']),
            dict(code='information',label='观测条件均值与完整安排概率',quote='；'.join(x['quote'] for x in s['information']['evidence']))]
+    if 'fixed_network' not in e['required_conditions']:
+        from . import policy_requirements, whole_assignment
+        method=policy_requirements.resolve(case,e)
+        if not method.observational_bounds or method.uses_links:
+            raise ValueError('OBSERVED_PLAN_SCOPE_NOT_VERIFIED')
+        items.insert(1,whole_assignment.review_item(english,observational=True))
     def range_text(row):
         if english and unified:
             station=row['node'] or 'All units'

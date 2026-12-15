@@ -83,6 +83,21 @@ AVAILABILITY = {'SYMBOLIC_POPULATION_OPERATOR':'POPULATION',
                 'FINITE_SAMPLE':'FINITE_SAMPLE', 'UNKNOWN':'UNKNOWN'}
 
 
+def population_means(value):
+    """Check the type of a claim, never the truth or event direction of its values."""
+    return (value.get('availability') == 'SYMBOLIC_POPULATION_OPERATOR'
+            and OPERATOR_SCOPE.get(value.get('operator'), (None,))[0] == 'MEANS')
+
+
+def separate_records(schema):
+    """Raw records and population operators must keep distinct evidence."""
+    info = schema['$defs']['Information']
+    info.setdefault('allOf', []).append({
+        'if': {'properties': {'availability': {'const': 'SYMBOLIC_POPULATION_OPERATOR'}}},
+        'then': {'properties': {'observation': {'type': 'null'}}},
+    })
+
+
 def source_differences(value, scope):
     """Compare two descriptions, never correct one by copying the other."""
     errors = []
@@ -118,6 +133,8 @@ def claim_conflicts(value):
     if value['availability'] != 'SYMBOLIC_POPULATION_OPERATOR':
         if value.get('arm_cells') or value.get('signature_cells') or value.get('assignment_cells'):
             errors.append('未声明总体信息却列出了总体均值格子')
+    elif value.get('observation') is not None:
+        errors.append('同一资料项混有总体信息和逐条记录，须分别保留来源与范围')
     return errors
 
 

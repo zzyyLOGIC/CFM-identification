@@ -309,8 +309,18 @@ given_probabilities已完整保留的信息不要求在remaining重复。scope_m
 def sources(case):
     # Lossless line-ending convention at the presentation boundary; no words,
     # row numbers or whitespace are deleted. Original case hash is also bound.
-    catalog={k:v.replace('\r\n','\n').replace('\r','\n') for k,v in original_sources(case).items()}
+    from .evidence_index import current_tables
+    raw = original_sources(case)
+    tables = current_tables(raw)
+    catalog={k:tables[k].text if k in tables else v.replace('\r\n','\n').replace('\r','\n')
+             for k,v in raw.items()}
     for sid,text in list(catalog.items()):
+        if sid in tables:
+            fragments = tables[sid].fragments
+            if any(key in catalog for key, _ in fragments):
+                raise ValueError('SOURCE_FRAGMENT_ID_COLLISION')
+            catalog.update(fragments)
+            continue
         for i,line in enumerate(text.split('\n'),1):
             if not line.strip():continue
             key=f'{sid}#L{i}'

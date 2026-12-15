@@ -20,10 +20,13 @@ def audit(case, reading):
         a['information_scopes'] = []
     elif reading['information'][0]['value']['availability'] == 'FINITE_SAMPLE':
         a['information_scopes'][0].update(nature='FINITE_SAMPLE', statistic='RECORDS', results='UNSPECIFIED')
+        record = (reading['information'][0]['value'].get('observation') or {}).get('treatment_record')
+        if record is not None:
+            a['information_scopes'][0]['treatment_record'] = deepcopy(record)
     return a
 
 
-def scenario(tmp_path, monkeypatch, gaps=('design',), prob='1/3'):
+def scenario(tmp_path, monkeypatch, gaps=('design',), prob='1/3', *, design_reply=None):
     monkeypatch.setenv(change.TRIAL_ENV,'1')
     case, draft, table, reading = fixture(tmp_path)
     if 'design' in gaps:
@@ -50,7 +53,7 @@ def scenario(tmp_path, monkeypatch, gaps=('design',), prob='1/3'):
     now = deepcopy(case)
     quotes = {}
     for k in gaps:
-        text = ('Each site was randomly assigned independently with probability '+prob+'.' if k == 'design'
+        text = (design_reply or 'Each site was randomly assigned independently with probability '+prob+'.' if k == 'design'
                 else 'We recorded the complete rollout and results for every site in the same period.')
         sid = 'user_reply_'+k
         now['sources'].append(dict(kind='OTHER', source_id=sid, label=k, text=text))
@@ -167,6 +170,29 @@ def test_uncertain_reply_requires_new_reading(tmp_path,monkeypatch,fault):
         run(data,calls,corrupt)
     assert calls[-1]=='direct_draft'
     if fault=='stale':assert calls==['direct_draft']
+
+
+@pytest.mark.parametrize('complement,expected', [
+    ("all the other sites' draws", 'REVIEW_REQUIRED'),
+    ("the other sites' ratings", 'READING_RECHECK_REQUIRED'),
+    ("the other regions' draws", 'READING_RECHECK_REQUIRED'),
+    ("the other sites' draws only within each region", 'READING_RECHECK_REQUIRED')])
+def test_design_reply_is_audited_once_and_cannot_approve_itself(tmp_path, monkeypatch, complement, expected):
+    data = scenario(tmp_path, monkeypatch, prob='2/5', design_reply=(
+        f"Each site has a 40% chance. Each site's draw is independent of {complement}."))
+    stages = []
+    result = run(data, stages)
+    assert stages == ['joint_network_update_read', 'joint_network_update_audit']
+    assert result['joint_entry']['state'] == expected
+    assert not result.get('proof') and not result['estimation_handoff_allowed']
+    assert not result.get('scientific_approval') and not result.get('backend_called')
+    if expected == 'READING_RECHECK_REQUIRED':
+        assert not result.get('network_update') and not result.get('condition_review')
+        assert not result.get('clarification_questions')
+        rejected, = result['joint_entry']['unresolved_source_findings']
+        assert (rejected['field'], rejected['verdict']) == ('design', 'READING_ERROR')
+    else:
+        assert result['network_update']['fields'] == ['design']
 
 
 def test_no_reuse_without_trial_or_on_prior_decision(tmp_path,monkeypatch):

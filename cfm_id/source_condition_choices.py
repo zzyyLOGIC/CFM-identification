@@ -10,6 +10,7 @@ from . import condition_decisions as decisions
 
 FLAG = 'source_condition_choices_version'
 VERSION = 'source-condition-choices/1'
+IV_POINT_VERSION = 'source-condition-choices/iv-point-2'
 IV = {
     'instrument_independence': ('邀请分配可用于比较', '邀请或资格的分配与各对象的潜在参加情况和结果无关。'),
     'exclusion_restriction': ('邀请只通过参加影响结果', '邀请或资格本身没有其他影响结果的途径。'),
@@ -30,7 +31,41 @@ OBS = {
 
 
 def enabled(entry):
-    return entry.get(FLAG) == VERSION
+    return entry.get(FLAG) in (VERSION, IV_POINT_VERSION)
+
+
+def iv_requirements(entry, reading):
+    """Separate the native point question from an exhaustive model inventory.
+
+    Only a silent inventory slot may be omitted. Never synthesize acceptance.
+    Raw cells, other restrictions, and review of the selected model still
+    travel through the normal source and native IV checks.
+    """
+    required = set(IV) - {'positive_first_stage', 'monotonicity_direction'}
+    if reading['target']['value']['kind'] != 'LATE':
+        return required
+    required.add('monotonicity_direction')
+    info = reading['information']['value']
+    if info['kind'] == 'FINITE_SAMPLE':
+        required.add('positive_first_stage')
+    if entry.get(FLAG) != IV_POINT_VERSION:
+        return required
+    inventory = [c for c in reading['conditions'] if c['code'] == 'complete_model']
+    study = reading['study']['value']
+    audit = entry.get('audit') or {}
+    if (info['kind'] != 'EXACT_POPULATION_CONDITIONAL_LAW'
+            or info['complete'] is not True or info['same_scope'] is not True
+            or len(info['cells']) != 8 or not reading['information']['evidence']
+            or len(inventory) != 1 or not decisions.unasserted(inventory[0])
+            or study.get('outcome_event_code') not in (0, 1)
+            or not all((study.get('binary_coding_complete') or {}).get(k) is True
+                       for k in ('instrument', 'treatment', 'outcome'))
+            or any(c['status'] != 'NOT_ADOPTED' for c in reading['remaining'])
+            or not audit.get('findings')
+            or any(f['verdict'] != 'MATCH' for f in audit['findings'])):
+        return required
+    required.remove('complete_model')
+    return required
 
 
 def choice(code, description, scope, status):
@@ -46,10 +81,7 @@ def iv_input(entry, reading, *, english=False):
     st=s['study']['value']; target=s['target']['value']
     scope=dict(nodes=[], population=st['population'], period=st['period'],
         outcome=st['outcome'], context=st['context'], assignment_scope='DECLARED_BINARY_IV_MODEL')
-    required=set(IV)-{'positive_first_stage','monotonicity_direction'}
-    if target['kind']=='LATE':
-        required.add('monotonicity_direction')
-        if s['information']['value']['kind']=='FINITE_SAMPLE':required.add('positive_first_stage')
+    required=iv_requirements(entry, reading)
     cs={c['code']:c for c in s['conditions']}
     model_status=cs.get('complete_model',{}).get('status')
     for code in sorted(required):
@@ -57,7 +89,16 @@ def iv_input(entry, reading, *, english=False):
         if code not in cs and code!='positive_first_stage':continue
         c=cs.get(code,dict(code=code,status='UNKNOWN',statement='',evidence=[]))
         if c['status'] not in ('UNKNOWN','UNDECIDED'):continue
-        pending[code]=choice(code,IV[code],scope,c['status'])
+        description=IV[code]
+        if code=='consistency_and_binary_outcome' and c.get('record_scope'):
+            description=(
+                ('What does the recorded result represent?',
+                 'For each person, can we treat the recorded result as the outcome under '
+                 'the invitation status and participation that actually occurred?')
+                if english else
+                ('记录中的结果对应哪种安排？',
+                 '能否把每个人的结果理解为在其实际收到或未收到邀请、实际参加或未参加的情况下得到的结果？'))
+        pending[code]=choice(code,description,scope,c['status'])
         if code not in cs:s['conditions'].append(c)
         c['status']='ADOPTED'
         # This is explicitly a review-origin premise, never fabricated prose.

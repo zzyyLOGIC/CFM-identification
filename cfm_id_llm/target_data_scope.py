@@ -13,6 +13,8 @@ from . import joint_reading as shared
 
 
 VERSION = 'target-data-scope/1'
+AXES = ('population', 'outcome', 'period', 'setting')
+POLICY_FAMILIES = ('NETWORK_FINITE_POLICY', 'NETWORK_OBSERVATIONAL_POLICY')
 RULE = """For matches_target compare the requested population, outcome meaning,
 period and setting with the information actually supplied. Require a link for
 the population: the same group (including its defining restrictions) named
@@ -63,16 +65,21 @@ class Scope(Dimensions):
 
 
 def fields(reading):
+    family = (reading.get('family') or {}).get('value')
+    if family in POLICY_FAMILIES:
+        # Older policy readings have only a Boolean and a different signed audit.
+        info = (reading.get('information') or {}).get('value') or {}
+        return ('target', 'information') if info.get('scope_dimensions') else None
     pair = {'DAG_JOINT': ('dag_target', 'dag_information'),
             'NETWORK_JOINT_MEANS': ('network_target', 'mean_information')}.get(
-                (reading.get('family') or {}).get('value'))
+                family)
     if pair and all(isinstance((reading.get(k) or {}).get('value'), dict) for k in pair):
         return pair
     return None
 
 
 def decision(scope):
-    axes = [scope[k] for k in ('population', 'outcome', 'period', 'setting')]
+    axes = [scope[k] for k in AXES]
     if 'CONFLICT' in axes:
         return None
     if 'DIFFERENT' in axes:
@@ -80,31 +87,100 @@ def decision(scope):
     return None if 'UNKNOWN' in axes else True
 
 
-def request_dimensions(schema):
+def _refs(row):
+    return {e['source_id'] for e in row.get('evidence', ())}
+
+
+def _review_refs(audit, field):
+    return {e['source_id'] for e in audit['target_data_scope'][field]}
+
+
+def disjoint_source(reading, audit, wire):
+    """A veto only. Do not copy values from an inapplicable table to settle an audit.
+
+    A disagreement about the target, an alternative source, a new restriction,
+    or conflicting scope evidence still requires the ordinary review path.
+    """
+    pair = fields(reading)
+    if not pair or audit.get('target_data_scope_version') != VERSION:
+        return None
+    target, data = pair
+    flag = 'same_scope' if data == 'information' else 'matches_target'
+    claim = reading[data]
+    independent = audit['target_data_scope']
+    if claim['value'][flag] is not False or decision(independent) is not False:
+        return None
+    findings = {f['field']: f for f in audit['findings']}
+    if (findings.get('family', {}).get('verdict') != 'MATCH'
+            or findings.get(target, {}).get('verdict') != 'MATCH'
+            or findings.get(data, {}).get('verdict') != 'READING_ERROR'
+            or any(f['verdict'] != 'MATCH' and f['field'] not in (data, 'coverage')
+                   for f in findings.values())
+            or any(c['status'] != 'NOT_ADOPTED' for c in reading.get('remaining', []))):
+        return None
+    # Compare exact source fragments, not just file names or phrases in a
+    # reviewer's free-form reason. Require separate data evidence.
+    left = _refs(reading[target]) & _refs(findings[target]) & _review_refs(audit, 'target_evidence')
+    right = _refs(claim) & _refs(findings[data]) & _review_refs(audit, 'data_evidence')
+    if not left or not right - left:
+        return None
+    axes = [k for k in AXES if independent[k] == 'DIFFERENT']
+    original = ((wire.get(data) or {}).get('value') or {}).get(flag)
+    dims = original if isinstance(original,dict) else claim['value'].get('scope_dimensions')
+    if dims:
+        axes = [k for k in axes if dims[k]=='DIFFERENT']
+        if not axes or decision(dims) is not False:
+            return None
+    return dict(field=data, match_field=flag, axes=axes, target_refs=sorted(left),
+                data_refs=sorted(right))
+
+
+def request_dimensions(schema, *, policy=False):
     """Request the same four checks independently. Neither model chooses the reduction."""
     schema['$defs']['Dimensions']=Dimensions.model_json_schema()
+    if policy:
+        properties = schema['$defs']['Information']['properties']
+        properties.pop('scope_dimensions')
+        properties['same_scope'] = {
+            '$ref':'#/$defs/Dimensions',
+            'description':properties['same_scope']['description'] +
+            ' Report the four comparisons separately. If two event descriptions '
+            'may differ and no source settles their equivalence, report UNKNOWN '
+            'for outcome. Keep missing plan probabilities separate.'}
+        return
     for key in ('DagInformation','MeanInformation'):
         schema['$defs'][key]['properties']['matches_target']={
             '$ref':'#/$defs/Dimensions','description':RULE +
             ' Report a separate verdict per dimension. The program derives true, false or null.'}
 
 
-def project(raw):
+def project(raw, *, policy=False):
     """Preserve legacy booleans and all other claims, including citations."""
     if not isinstance(raw,dict):
         return raw,[]
     result=dict(raw)
     conversions=[]
-    for field in ('dag_information','mean_information'):
+    key = 'same_scope' if policy else 'matches_target'
+    for field in (('information',) if policy else ('dag_information','mean_information')):
         claim=raw.get(field)
         value=claim.get('value') if isinstance(claim,dict) else None
-        axes=value.get('matches_target') if isinstance(value,dict) else None
+        axes=value.get(key) if isinstance(value,dict) else None
+        if policy and isinstance(value,dict) and 'scope_dimensions' in value:
+            # Canonical, already bound reading. Never take a separately
+            # supplied aggregate over its source dimensions, even on replay.
+            saved=Dimensions.model_validate(value['scope_dimensions']).model_dump()
+            if axes is not decision(saved):
+                raise ValueError('POLICY_SCOPE_PROJECTION_CHANGED')
+            continue
         if not isinstance(axes,dict):
             continue
         dimensions=Dimensions.model_validate(axes).model_dump()
         match=decision(dimensions)
-        result[field]=dict(claim,value=dict(value,matches_target=match))
-        conversions.append(dict(field=field+'.value.matches_target',action='COMPARE_SCOPE_DIMENSIONS',
+        projected = dict(value, **{key:match})
+        if policy:
+            projected['scope_dimensions'] = dimensions
+        result[field]=dict(claim,value=projected)
+        conversions.append(dict(field=field+'.value.'+key,action='COMPARE_SCOPE_DIMENSIONS',
                                 dimensions=dimensions,canonical=match))
     return result,conversions
 
@@ -115,6 +191,7 @@ def augment(request, reading):
         return request
     body = json.loads(request['user_prompt'])
     schema = body['output_schema']
+    key='same_scope' if pair[1]=='information' else 'matches_target'
     detail = Scope.model_json_schema()
     detail.pop('$defs', None)  # Cite the same enumerated source fragments.
     detail['description'] = (
@@ -122,9 +199,9 @@ def augment(request, reading):
         'Cite the question or target definition and, separately, the data description. '
         'SAME_GROUP requires the same defining group on both sides. EXPLICIT_REFERENCE '
         'requires a source explicitly linking them. Unspecified coverage is UNKNOWN. '
-        'Do not copy matches_target. Check it against this comparison. An accurate null '
+        f'Do not copy {key}. Check it against this comparison. An accurate null '
         'is MATCH. An accurate false is MATCH too. Keep an explicit difference in '
-        'matches_target, with no request to assume transfer and no extra restriction. ' + RULE)
+        f'{key}, with no request to assume transfer and no extra restriction. ' + rule_for(key))
     schema['properties'].update(target_data_scope_version=dict(type='string', const=VERSION),
                                 target_data_scope=detail)
     schema['required'] += ['target_data_scope_version', 'target_data_scope']
@@ -133,7 +210,7 @@ def augment(request, reading):
 
 def check(case, reading, audit, version, raw, *, current=False):
     pair = fields(reading)
-    if version is None and raw is None and not current:
+    if version is None and raw is None and not current and pair!=('target','information'):
         return audit  # Replay of a receipt created before this additional check.
     if not pair:
         if version is not None or raw is not None:
@@ -152,9 +229,17 @@ def check(case, reading, audit, version, raw, *, current=False):
             raise ValueError('TARGET_DATA_SCOPE_EVIDENCE: cite the original source for ' + field +
                              ' in ' + key + ' as well as any clarification')
     finding = next(f for f in audit['findings'] if f['field'] == pair[1])
-    if finding['verdict'] == 'MATCH' and reading[pair[1]]['value']['matches_target'] is not decision(scope):
+    key='same_scope' if pair[1]=='information' else 'matches_target'
+    source=reading[pair[1]]['value']
+    dims=source.get('scope_dimensions')
+    # Two unknowns can concern different things. Do not lose that distinction
+    # by comparing just the collapsed Boolean.
+    def meaning(axis):
+        return 'SAME' if axis in ('SAME_GROUP','EXPLICIT_REFERENCE') else axis
+    disagreement=dims and any(meaning(dims[k])!=meaning(scope[k]) for k in AXES)
+    if finding['verdict'] == 'MATCH' and (source[key] is not decision(scope) or disagreement):
         finding.update(verdict='READING_ERROR', question=None,
                        evidence=scope['target_evidence'] + scope['data_evidence'],
-                       reason='Recheck matches_target against the source. ' + RULE)
+                       reason=f'Recheck {key} against the source. ' + rule_for(key))
     audit.update(target_data_scope_version=VERSION, target_data_scope=scope)
     return audit
